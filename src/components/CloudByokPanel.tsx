@@ -22,6 +22,12 @@ const PRESET_DEFAULTS: Record<
   CloudProviderPreset,
   { baseUrl: string; modelId: string; voiceId: string; label: string }
 > = {
+  gemini: {
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    modelId: 'gemini-3.8-flash-tts',
+    voiceId: 'Kore',
+    label: 'Google Gemini TTS (Native)',
+  },
   openai: {
     baseUrl: 'https://api.openai.com',
     modelId: 'tts-1',
@@ -41,6 +47,25 @@ const PRESET_DEFAULTS: Record<
     label: 'Custom Endpoint',
   },
 };
+
+const GEMINI_MODEL_SUGGESTIONS = [
+  'gemini-3.8-flash-tts',
+  'gemini-3.8-flash-lite-tts',
+  'gemini-2.5-flash-tts',
+];
+
+const GEMINI_VOICES = [
+  'Kore',
+  'Puck',
+  'Charon',
+  'Fenrir',
+  'Aoede',
+  'Achernar',
+  'Sulafat',
+  'Leda',
+  'Zephyr',
+  'Orus',
+];
 
 export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
   settings,
@@ -71,6 +96,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
   }, []);
 
   const cfg = settings.cloudConfig;
+  const isGemini = cfg.preset === 'gemini';
 
   const handlePresetChange = (preset: CloudProviderPreset) => {
     const defaults = PRESET_DEFAULTS[preset];
@@ -80,18 +106,20 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
         baseUrl: defaults.baseUrl,
         modelId: defaults.modelId,
         voiceId: defaults.voiceId,
+        style: preset === 'gemini' ? cfg.style || '' : '',
       },
     });
     setTestStatus(null);
   };
 
   const handleSaveKey = () => {
-    if (!draftKey.trim()) {
+    const trimmed = draftKey.replace(/[\r\n]/g, '').trim();
+    if (!trimmed) {
       onNotify('يرجى إدخال مفتاح API أولاً.');
       return;
     }
-    setCloudApiKey(draftKey.trim());
-    setSavedKey(draftKey.trim());
+    setCloudApiKey(trimmed);
+    setSavedKey(trimmed);
     setDraftKey('');
     setTestStatus(null);
     onNotify('تم حفظ مفتاح API محلياً على هذا الجهاز.');
@@ -106,7 +134,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
   };
 
   const handleTestVoice = async () => {
-    const keyToUse = draftKey.trim() || savedKey;
+    const keyToUse = (draftKey.trim() || savedKey).replace(/[\r\n]/g, '').trim();
     if (!keyToUse) {
       setTestStatus({
         ok: false,
@@ -125,6 +153,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
       });
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      audio.playbackRate = Math.max(0.6, Math.min(2.0, settings.ttsRate));
       audio.addEventListener('ended', () => URL.revokeObjectURL(url), {
         once: true,
       });
@@ -196,6 +225,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
             color: 'var(--rawi-text)',
           }}
         >
+          <option value="gemini">{PRESET_DEFAULTS.gemini.label}</option>
           <option value="openai">{PRESET_DEFAULTS.openai.label}</option>
           <option value="elevenlabs">{PRESET_DEFAULTS.elevenlabs.label}</option>
           <option value="custom">{PRESET_DEFAULTS.custom.label}</option>
@@ -216,7 +246,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
           type="url"
           dir="ltr"
           translate="no"
-          placeholder="https://api.openai.com"
+          placeholder={PRESET_DEFAULTS[cfg.preset].baseUrl || 'https://...'}
           value={cfg.baseUrl}
           onChange={(e) =>
             void onUpdateSettings({
@@ -246,7 +276,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
             type="text"
             dir="ltr"
             translate="no"
-            placeholder="tts-1"
+            placeholder={PRESET_DEFAULTS[cfg.preset].modelId || 'model-id'}
             value={cfg.modelId}
             onChange={(e) =>
               void onUpdateSettings({
@@ -259,7 +289,38 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
               color: 'var(--rawi-text)',
             }}
           />
+          {isGemini && (
+            <div dir="ltr" className="mt-2 flex flex-wrap gap-1.5">
+              {GEMINI_MODEL_SUGGESTIONS.map((m) => {
+                const active = cfg.modelId.trim() === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    translate="no"
+                    onClick={() =>
+                      void onUpdateSettings({
+                        cloudConfig: { ...cfg, modelId: m },
+                      })
+                    }
+                    className="font-mono-ltr rounded-full px-2.5 py-1 text-[10px] font-semibold"
+                    style={{
+                      backgroundColor: active
+                        ? 'var(--rawi-accent-tint)'
+                        : 'var(--rawi-surface-2)',
+                      color: active
+                        ? 'var(--rawi-primary)'
+                        : 'var(--rawi-text-muted)',
+                    }}
+                  >
+                    {m}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
+
         <div>
           <label
             htmlFor="rawi-cloud-voice"
@@ -273,7 +334,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
             type="text"
             dir="ltr"
             translate="no"
-            placeholder="alloy"
+            placeholder={PRESET_DEFAULTS[cfg.preset].voiceId || 'voice-id'}
             value={cfg.voiceId}
             onChange={(e) =>
               void onUpdateSettings({
@@ -286,12 +347,78 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
               color: 'var(--rawi-text)',
             }}
           />
+          {isGemini && (
+            <div dir="ltr" className="mt-2 flex flex-wrap gap-1.5">
+              {GEMINI_VOICES.map((v) => {
+                const active = cfg.voiceId.trim() === v;
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    translate="no"
+                    onClick={() =>
+                      void onUpdateSettings({
+                        cloudConfig: { ...cfg, voiceId: v },
+                      })
+                    }
+                    className="font-mono-ltr rounded-full px-2.5 py-1 text-[10px] font-semibold"
+                    style={{
+                      backgroundColor: active
+                        ? 'var(--rawi-accent-tint)'
+                        : 'var(--rawi-surface-2)',
+                      color: active
+                        ? 'var(--rawi-primary)'
+                        : 'var(--rawi-text-muted)',
+                    }}
+                  >
+                    {v}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* API Key (isolated secret store, never exported in JSON backup) */}
-      <div>
-        <div className="mb-1.5 flex items-center justify-between">
+      {/* Optional Narration Style for Gemini 3.8 TTS */}
+      {isGemini && (
+        <div>
+          <label
+            htmlFor="rawi-cloud-style"
+            className="mb-1.5 block text-xs font-semibold"
+            style={{ color: 'var(--rawi-text-soft)' }}
+          >
+            أسلوب/نبرة الإلقاء (اختياري)
+          </label>
+          <input
+            id="rawi-cloud-style"
+            type="text"
+            placeholder="مثال: calm warm Arabic audiobook narration"
+            value={cfg.style || ''}
+            onChange={(e) =>
+              void onUpdateSettings({
+                cloudConfig: { ...cfg, style: e.target.value },
+              })
+            }
+            className="h-11 w-full rounded-xl px-3 text-xs outline-none"
+            style={{
+              backgroundColor: 'var(--rawi-surface-2)',
+              color: 'var(--rawi-text)',
+            }}
+          />
+          <p className="mt-1 text-[11px]" style={{ color: 'var(--rawi-text-soft)' }}>
+            يُرسل مع نماذج{' '}
+            <span dir="ltr" translate="no" className="font-mono-ltr">
+              gemini-3.8-*
+            </span>{' '}
+            فقط. تُطبَّق سرعة القراءة محلياً دون تغيير طبقة الصوت.
+          </p>
+        </div>
+      )}
+
+      {/* API Key — clean stacked RTL layout so eye icon never overlaps text */}
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label
             htmlFor="rawi-cloud-apikey"
             className="text-xs font-semibold"
@@ -303,44 +430,55 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
             <span
               dir="ltr"
               translate="no"
-              className="font-mono-ltr text-[11px] font-semibold"
-              style={{ color: 'var(--rawi-primary)' }}
+              className="font-mono-ltr rounded-full px-2 py-0.5 text-[11px] font-semibold"
+              style={{
+                backgroundColor: 'var(--rawi-accent-tint)',
+                color: 'var(--rawi-primary)',
+              }}
             >
               {maskApiKey(savedKey)}
             </span>
           )}
         </div>
+
+        <div className="relative w-full" dir="ltr">
+          <input
+            id="rawi-cloud-apikey"
+            type={showKey ? 'text' : 'password'}
+            dir="ltr"
+            translate="no"
+            autoComplete="off"
+            placeholder={
+              savedKey
+                ? 'Paste a new API key to replace...'
+                : isGemini
+                ? 'AQ... or AIza...'
+                : 'sk-...'
+            }
+            value={draftKey}
+            onChange={(e) => setDraftKey(e.target.value)}
+            className="font-mono-ltr h-11 w-full rounded-xl pr-11 pl-3 text-xs outline-none"
+            style={{
+              backgroundColor: 'var(--rawi-surface-2)',
+              color: 'var(--rawi-text)',
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => setShowKey((s) => !s)}
+            aria-label={showKey ? 'إخفاء المفتاح' : 'إظهار المفتاح'}
+            className="absolute top-1/2 right-1.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg"
+            style={{ color: 'var(--rawi-text-muted)' }}
+          >
+            {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
+          </button>
+        </div>
+
         <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <input
-              id="rawi-cloud-apikey"
-              type={showKey ? 'text' : 'password'}
-              dir="ltr"
-              translate="no"
-              autoComplete="off"
-              placeholder={savedKey ? 'أدخل مفتاحاً جديداً للاستبدال' : 'sk-...'}
-              value={draftKey}
-              onChange={(e) => setDraftKey(e.target.value)}
-              className="font-mono-ltr h-11 w-full rounded-xl pr-10 pl-3 text-xs outline-none"
-              style={{
-                backgroundColor: 'var(--rawi-surface-2)',
-                color: 'var(--rawi-text)',
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => setShowKey((s) => !s)}
-              aria-label={showKey ? 'إخفاء المفتاح' : 'إظهار المفتاح'}
-              className="absolute top-1/2 right-2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg"
-              style={{ color: 'var(--rawi-text-muted)' }}
-            >
-              {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-            </button>
-          </div>
           <button
             type="button"
             onClick={handleSaveKey}
-            className="min-h-[44px] shrink-0 rounded-xl px-3.5 text-xs font-bold"
+            className="min-h-[42px] flex-1 rounded-xl px-4 text-xs font-bold"
             style={{
               backgroundColor: 'var(--rawi-primary)',
               color: 'var(--rawi-on-primary)',
@@ -353,7 +491,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
               type="button"
               onClick={handleDeleteKey}
               aria-label="حذف المفتاح"
-              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl"
+              className="flex min-h-[42px] min-w-[44px] shrink-0 items-center justify-center rounded-xl px-3"
               style={{
                 backgroundColor: 'var(--rawi-danger-bg)',
                 color: 'var(--rawi-danger)',

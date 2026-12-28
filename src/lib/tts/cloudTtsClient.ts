@@ -2,14 +2,15 @@
  * Cloud BYOK TTS Client for RAWI v2.0.0
  *
  * Supports:
+ * - `gemini`: Google Gemini TTS (Native) `/v1beta/models/{model}:generateContent`
  * - `openai`: OpenAI-compatible `/v1/audio/speech`
  * - `elevenlabs`: ElevenLabs `/v1/text-to-speech/{voice_id}`
  * - `custom`: Custom endpoint accepting JSON `{ text, model, voice, speed }`
  *
  * Strictly privacy-first:
  * - Only invoked when the user explicitly selects `cloud_byok` AND sets an API key.
- * - Caches synthesized clips locally in Dexie `cloudAudioCache` keyed by SHA-256 hash
- *   of `preset|baseUrl|modelId|voiceId|rate|text` to avoid re-billing on replay.
+ * - Never logs raw API keys.
+ * - Caches synthesized clips locally in Dexie `cloudAudioCache` keyed by SHA-256 hash.
  */
 
 import type { CloudTtsConfig } from '../../types/rawi';
@@ -28,17 +29,67 @@ export class CloudTtsError extends Error {
   }
 }
 
+export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const clean = b64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Wraps raw signed 16-bit LE mono PCM bytes in a standard 44-byte RIFF/WAV header.
+ */
+export function wrapPcmInWav(
+  pcmBytes: Uint8Array,
+  sampleRate = 24000,
+  numChannels = 1,
+  bitsPerSample = 16,
+): Uint8Array<ArrayBuffer> {
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const wav = new Uint8Array(new ArrayBuffer(44 + pcmBytes.length));
+  const view = new DataView(wav.buffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      wav[offset + i] = str.charCodeAt(i);
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + pcmBytes.length, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, pcmBytes.length, true);
+  wav.set(pcmBytes, 44);
+  return wav;
+}
+
 export async function buildCloudCacheKey(
   config: CloudTtsConfig,
   rate: number,
   text: string,
 ): Promise<string> {
+  // Gemini TTS does not accept numeric speed; speed is applied locally via playbackRate
+  const ratePart = config.preset === 'gemini' ? 'local-rate' : rate.toFixed(2);
   const normalized = [
     config.preset,
     config.baseUrl.trim().replace(/\/+$/, ''),
     config.modelId.trim(),
     config.voiceId.trim(),
-    rate.toFixed(2),
+    (config.style || '').trim(),
+    ratePart,
     text.trim(),
   ].join('|');
 
@@ -49,7 +100,6 @@ export async function buildCloudCacheKey(
     return `cc_${bytes.map((b) => b.toString(16).padStart(2, '0')).join('')}`;
   }
 
-  // Deterministic non-crypto fallback for unusual test environments
   let h = 2166136261;
   for (let i = 0; i < normalized.length; i += 1) {
     h ^= normalized.charCodeAt(i);
@@ -64,8 +114,51 @@ export function buildCloudRequest(
   text: string,
   rate: number,
 ): { url: string; init: RequestInit } {
+  const cleanKey = apiKey.replace(/[\r\n]/g, '').trim();
   const base = config.baseUrl.trim().replace(/\/+$/, '');
   const clampedSpeed = Math.max(0.25, Math.min(4.0, rate));
+
+  if (config.preset === 'gemini') {
+    const apiBase = base || 'https://generativelanguage.googleapis.com';
+    const model = (config.modelId.trim() || 'gemini-3.8-flash-tts').replace(
+      /^models\//,
+      '',
+    );
+    const voiceName = config.voiceId.trim() || 'Kore';
+    const style = (config.style || '').trim();
+    const isGemini38 = model.startsWith('gemini-3.8-');
+
+    const part: Record<string, unknown> = { text };
+    if (style && isGemini38) {
+      part.speech_metadata = { style };
+    }
+
+    const url = `${apiBase}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    return {
+      url,
+      init: {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          // Critical for AQ. keys: send ONLY x-goog-api-key (no Authorization Bearer, no ?key=)
+          'x-goog-api-key': cleanKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [part] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName,
+                },
+              },
+            },
+          },
+        }),
+      },
+    };
+  }
 
   if (config.preset === 'elevenlabs') {
     const voiceId = encodeURIComponent(config.voiceId.trim() || 'EXAVITQu4vr4xnSDxMaL');
@@ -77,7 +170,7 @@ export function buildCloudRequest(
         headers: {
           'Content-Type': 'application/json',
           Accept: 'audio/mpeg',
-          'xi-api-key': apiKey,
+          'xi-api-key': cleanKey,
         },
         body: JSON.stringify({
           text,
@@ -96,7 +189,7 @@ export function buildCloudRequest(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${cleanKey}`,
         },
         body: JSON.stringify({
           text,
@@ -121,7 +214,7 @@ export function buildCloudRequest(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${cleanKey}`,
       },
       body: JSON.stringify({
         model: config.modelId.trim() || 'tts-1',
@@ -134,6 +227,95 @@ export function buildCloudRequest(
   };
 }
 
+interface GoogleErrorPayload {
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+    details?: Array<{ reason?: string; message?: string }>;
+  };
+}
+
+export function formatCloudError(
+  status: number,
+  bodyText: string,
+  preset: CloudTtsConfig['preset'],
+): CloudTtsError {
+  let detailReason = '';
+  let detailStatus = '';
+  let detailMessage = '';
+
+  if (preset === 'gemini' && bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText) as GoogleErrorPayload;
+      detailStatus = parsed.error?.status || '';
+      detailMessage = parsed.error?.message || '';
+      detailReason =
+        parsed.error?.details?.find((d) => d.reason)?.reason || '';
+    } catch {
+      // ignore non-JSON bodies
+    }
+  }
+
+  if (
+    detailReason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+    /ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(detailMessage)
+  ) {
+    return new CloudTtsError(
+      'unauthorized',
+      'رفضت Google نوع المفتاح (ACCESS_TOKEN_TYPE_UNSUPPORTED). تحقّق من تقييد المفتاح في Google Cloud Console على Generative Language API (وليس Gemini API) أو جرّب مفتاحاً جديداً من AI Studio.',
+      status,
+    );
+  }
+
+  if (status === 401 || status === 403) {
+    const suffix = [detailStatus, detailReason, detailMessage]
+      .filter(Boolean)
+      .join(' · ');
+    return new CloudTtsError(
+      'unauthorized',
+      suffix
+        ? `مفتاح API غير صالح أو غير مصرّح له (${status}): ${suffix}`
+        : `مفتاح API غير صالح أو غير مصرّح له (${status}).`,
+      status,
+    );
+  }
+
+  if (status === 429) {
+    return new CloudTtsError(
+      'quota',
+      detailMessage
+        ? `تم تجاوز حد الطلبات أو الرصيد (429): ${detailMessage}`
+        : 'تم تجاوز حد الطلبات أو الرصيد المتاح لدى المزوّد (429).',
+      status,
+    );
+  }
+
+  const extra = [detailStatus, detailReason, detailMessage]
+    .filter(Boolean)
+    .join(' · ');
+  return new CloudTtsError(
+    'unknown',
+    extra
+      ? `تعذّر توليد الصوت (HTTP ${status}): ${extra}`
+      : `تعذّر توليد الصوت من المزوّد السحابي (HTTP ${status}).`,
+    status,
+  );
+}
+
+interface GeminiGenerateResponse {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{
+        inlineData?: {
+          data?: string;
+          mimeType?: string;
+        };
+      }>;
+    };
+  }>;
+}
+
 export async function synthesizeCloudAudio(params: {
   config: CloudTtsConfig;
   apiKey: string;
@@ -142,9 +324,10 @@ export async function synthesizeCloudAudio(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ blob: Blob; fromCache: boolean; cacheKey: string }> {
-  const { config, apiKey, text, rate, timeoutMs = 15000, signal } = params;
+  const { config, apiKey, text, rate, timeoutMs = 20000, signal } = params;
+  const cleanKey = apiKey.replace(/[\r\n]/g, '').trim();
 
-  if (!apiKey.trim()) {
+  if (!cleanKey) {
     throw new CloudTtsError(
       'unauthorized',
       'يرجى إدخال وحفظ مفتاح API أولاً لاستخدام الراوي السحابي.',
@@ -164,7 +347,7 @@ export async function synthesizeCloudAudio(params: {
     );
   }
 
-  const { url, init } = buildCloudRequest(config, apiKey.trim(), text, rate);
+  const { url, init } = buildCloudRequest(config, cleanKey, text, rate);
   if (!url || !/^https?:\/\//i.test(url)) {
     throw new CloudTtsError(
       'unknown',
@@ -180,37 +363,55 @@ export async function synthesizeCloudAudio(params: {
   try {
     const res = await fetch(url, { ...init, signal: controller.signal });
     if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        throw new CloudTtsError(
-          'unauthorized',
-          `مفتاح API غير صالح أو غير مصرّح له (${res.status}).`,
-          res.status,
-        );
+      let bodyText = '';
+      try {
+        bodyText = await res.text();
+      } catch {
+        // ignore
       }
-      if (res.status === 429) {
-        throw new CloudTtsError(
-          'quota',
-          'تم تجاوز حد الطلبات أو الرصيد المتاح لدى المزوّد (429).',
-          res.status,
-        );
-      }
-      throw new CloudTtsError(
-        'unknown',
-        `تعذّر توليد الصوت من المزوّد السحابي (HTTP ${res.status}).`,
-        res.status,
-      );
+      throw formatCloudError(res.status, bodyText, config.preset);
     }
 
-    const blob = await res.blob();
+    let blob: Blob;
+    if (config.preset === 'gemini') {
+      const json = (await res.json()) as GeminiGenerateResponse;
+      const inline = json.candidates?.[0]?.content?.parts?.find(
+        (p) => p.inlineData?.data,
+      )?.inlineData;
+      if (!inline?.data) {
+        throw new CloudTtsError(
+          'unknown',
+          'لم يُعِد نموذج Gemini بيانات صوتية في الاستجابة (inlineData فارغ).',
+        );
+      }
+
+      const rawBytes = base64ToBytes(inline.data);
+      const mime = (inline.mimeType || 'audio/wav').toLowerCase();
+      const isRawPcm =
+        mime.includes('audio/l16') ||
+        mime.includes('audio/pcm') ||
+        mime.includes('codec=pcm');
+
+      if (isRawPcm) {
+        const rateMatch = mime.match(/rate=(\d+)/i);
+        const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+        const wavBytes = wrapPcmInWav(rawBytes, sampleRate || 24000, 1, 16);
+        blob = new Blob([wavBytes], { type: 'audio/wav' });
+      } else {
+        blob = new Blob([rawBytes], { type: inline.mimeType || 'audio/wav' });
+      }
+    } else {
+      blob = await res.blob();
+    }
+
     if (!blob || blob.size === 0) {
       throw new CloudTtsError('unknown', 'أعاد المزوّد السحابي ملفاً صوتياً فارغاً.');
     }
 
-    // Store in local cache to prevent re-billing on replay
     void db.cloudAudioCache.put({
       key: cacheKey,
       blob,
-      mimeType: blob.type || 'audio/mpeg',
+      mimeType: blob.type || 'audio/wav',
       sizeBytes: blob.size,
       createdAt: Date.now(),
     });

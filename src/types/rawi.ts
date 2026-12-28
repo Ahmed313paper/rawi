@@ -9,7 +9,7 @@ export type PauseProfile = 'calm' | 'natural' | 'brisk';
 export type BookmarkColor = 'teal' | 'amber' | 'rose' | 'slate';
 
 export type AudioEngineId = 'system' | 'neural_local' | 'cloud_byok';
-export type CloudProviderPreset = 'openai' | 'elevenlabs' | 'custom';
+export type CloudProviderPreset = 'gemini' | 'openai' | 'elevenlabs' | 'custom';
 export type NeuralPackStatus = 'not_installed' | 'ready' | 'needs_setup';
 
 export interface CloudTtsConfig {
@@ -17,6 +17,7 @@ export interface CloudTtsConfig {
   baseUrl: string;
   modelId: string;
   voiceId: string;
+  style?: string;
 }
 
 export const DEFAULT_CLOUD_CONFIG: CloudTtsConfig = {
