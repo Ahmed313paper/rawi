@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCloudChunkGroup,
+  buildCloudChunkGroupByWords,
   estimateWordHighlightRange,
   getFallbackToastMessage,
   processBreathMarkers,
   resolveFallbackOrder,
 } from './audioEngine';
 import { maskApiKey } from './secretStore';
-import { buildCloudRequest, formatCloudError, wrapPcmInWav } from './cloudTtsClient';
+import { buildCloudCacheKey, buildCloudRequest, formatCloudError, wrapPcmInWav } from './cloudTtsClient';
+import {
+  computeDynamicCloudTimeoutMs,
+  prepareTextForCloudTts,
+  STYLE_PRESETS,
+} from './cloudTextPrep';
+import { getModelRatesPerMillion } from './usageTracker';
 
 describe('Unified 3-engine audio architecture', () => {
   it('normalizes breath markers according to pause profile', () => {
@@ -166,5 +173,75 @@ describe('Unified 3-engine audio architecture', () => {
     expect(getFallbackToastMessage('cloud_byok', 'system', 'unknown', 503)).toContain(
       'HTTP 503',
     );
+  });
+
+  it('prepares text non-destructively, keys cache by style/diacritics, and switches rates on 2027-01-01', async () => {
+    expect(STYLE_PRESETS.length).toBe(5);
+    const raw = 'قَالَ البَطَلُ كَلِمَةً.... مَاذَا؟؟؟';
+    const kept = prepareTextForCloudTts(raw, {
+      diacriticsMode: 'keep',
+      normalizePunctuation: true,
+      pronunciationMap: [{ id: '1', source: 'البَطَلُ', target: 'البطلُ' }],
+    });
+    expect(kept).toBe('قَالَ البطلُ كَلِمَةً... مَاذَا؟');
+    expect(raw).toContain('....');
+
+    const stripped = prepareTextForCloudTts(raw, {
+      diacriticsMode: 'strip',
+      normalizePunctuation: true,
+    });
+    expect(stripped).toBe('قال البطل كلمة... ماذا؟');
+
+    const keyA = await buildCloudCacheKey(
+      {
+        preset: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        modelId: 'gemini-3.8-flash-tts',
+        voiceId: 'Kore',
+        style: 'calm',
+        diacriticsMode: 'keep',
+      },
+      1.0,
+      kept,
+    );
+    const keyB = await buildCloudCacheKey(
+      {
+        preset: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        modelId: 'gemini-3.8-flash-tts',
+        voiceId: 'Kore',
+        style: 'intense',
+        diacriticsMode: 'keep',
+      },
+      1.0,
+      kept,
+    );
+    expect(keyA).not.toBe(keyB);
+
+    const wGroup = buildCloudChunkGroupByWords(
+      [
+        { index: 0, text: 'كلمة '.repeat(50).trim(), spokenText: 'كلمة '.repeat(50).trim() },
+        { index: 1, text: 'نص '.repeat(50).trim(), spokenText: 'نص '.repeat(50).trim() },
+        { index: 2, text: 'جملة '.repeat(50).trim(), spokenText: 'جملة '.repeat(50).trim() },
+      ],
+      0,
+      80,
+    );
+    expect(wGroup.wordCount).toBe(100);
+    expect(computeDynamicCloudTimeoutMs(80)).toBe(34600);
+    expect(computeDynamicCloudTimeoutMs(600)).toBe(90000);
+
+    expect(getModelRatesPerMillion('gemini-3.8-flash-tts', '2026-12-29')).toEqual({
+      inputPerM: 0.5,
+      audioOutputPerM: 9.0,
+    });
+    expect(getModelRatesPerMillion('gemini-3.8-flash-tts', '2027-01-01')).toEqual({
+      inputPerM: 1.0,
+      audioOutputPerM: 18.0,
+    });
+    expect(getModelRatesPerMillion('gemini-3.8-flash-lite-tts', '2027-01-01')).toEqual({
+      inputPerM: 1.0,
+      audioOutputPerM: 12.0,
+    });
   });
 });

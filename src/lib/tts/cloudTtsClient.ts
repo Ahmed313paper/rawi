@@ -16,6 +16,12 @@
 import type { CloudTtsConfig } from '../../types/rawi';
 import { db } from '../db/database';
 import type { EngineErrorReason } from './audioEngine';
+import {
+  computeDynamicCloudTimeoutMs,
+  countWords,
+  prepareTextForCloudTts,
+} from './cloudTextPrep';
+import { estimateTextTokens, recordCloudUsage } from './usageTracker';
 
 export class CloudTtsError extends Error {
   readonly reason: EngineErrorReason;
@@ -79,18 +85,21 @@ export function wrapPcmInWav(
 export async function buildCloudCacheKey(
   config: CloudTtsConfig,
   rate: number,
-  text: string,
+  preparedText: string,
 ): Promise<string> {
-  // Gemini TTS does not accept numeric speed; speed is applied locally via playbackRate
+  // Gemini TTS does not accept numeric speed; speed is applied locally via playbackRate.
+  // Include style + diacriticsMode + preparedText so any change fetches fresh audio!
   const ratePart = config.preset === 'gemini' ? 'local-rate' : rate.toFixed(2);
+  const diacriticsMode = config.diacriticsMode || 'keep';
   const normalized = [
     config.preset,
     config.baseUrl.trim().replace(/\/+$/, ''),
     config.modelId.trim(),
     config.voiceId.trim(),
     (config.style || '').trim(),
+    diacriticsMode,
     ratePart,
-    text.trim(),
+    preparedText.trim(),
   ].join('|');
 
   if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
@@ -314,6 +323,11 @@ interface GeminiGenerateResponse {
       }>;
     };
   }>;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    totalTokenCount?: number;
+  };
 }
 
 const LAST_ERROR_STORAGE = 'rawi_cloud_last_error_v1';
@@ -358,7 +372,7 @@ export async function synthesizeCloudAudio(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ blob: Blob; fromCache: boolean; cacheKey: string }> {
-  const { config, apiKey, text, rate, timeoutMs = 30000, signal } = params;
+  const { config, apiKey, text, rate, signal } = params;
   const cleanKey = apiKey.replace(/[\r\n]/g, '').trim();
 
   if (!cleanKey) {
@@ -370,9 +384,27 @@ export async function synthesizeCloudAudio(params: {
     throw err;
   }
 
-  const cacheKey = await buildCloudCacheKey(config, rate, text);
+  // Non-destructive outbound text prep (never mutates displayed book text or offsets)
+  const preparedText = prepareTextForCloudTts(text, {
+    diacriticsMode: config.diacriticsMode || 'keep',
+    normalizePunctuation: config.normalizePunctuation !== false,
+    pronunciationMap: config.pronunciationMap || [],
+  });
+  const dynamicTimeoutMs =
+    params.timeoutMs ?? computeDynamicCloudTimeoutMs(countWords(preparedText));
+  const estInputTokens = estimateTextTokens(preparedText);
+
+  const cacheKey = await buildCloudCacheKey(config, rate, preparedText);
   const cached = await db.cloudAudioCache.get(cacheKey);
   if (cached?.blob && cached.blob.size > 0) {
+    // Estimate saved audio tokens from WAV byte size (~48,000 bytes/sec @ 24kHz 16-bit mono -> ~25 tok/sec)
+    const approxSec = Math.max(1, (cached.blob.size - 44) / 48000);
+    recordCloudUsage({
+      modelId: config.modelId,
+      cacheHit: true,
+      inputTokens: estInputTokens,
+      outputTokens: Math.round(approxSec * 25),
+    });
     return { blob: cached.blob, fromCache: true, cacheKey };
   }
 
@@ -391,7 +423,7 @@ export async function synthesizeCloudAudio(params: {
     return existingInFlight;
   }
 
-  const { url, init } = buildCloudRequest(config, cleanKey, text, rate);
+  const { url, init } = buildCloudRequest(config, cleanKey, preparedText, rate);
   if (!url || !/^https?:\/\//i.test(url)) {
     const err = new CloudTtsError(
       'unknown',
@@ -407,7 +439,7 @@ export async function synthesizeCloudAudio(params: {
     cacheKey: string;
   }> => {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+    const timeoutId = window.setTimeout(() => controller.abort(), dynamicTimeoutMs);
     const onExternalAbort = () => controller.abort();
     signal?.addEventListener('abort', onExternalAbort, { once: true });
 
@@ -421,11 +453,19 @@ export async function synthesizeCloudAudio(params: {
           // ignore
         }
         const formatted = formatCloudError(res.status, bodyText, config.preset);
+        if (res.status === 429) {
+          recordCloudUsage({ modelId: config.modelId, hit429: true });
+        }
         setLastCloudError(formatted.message);
         throw formatted;
       }
 
       let blob: Blob;
+      let inputTokens = estInputTokens;
+      let inputEstimated = true;
+      let outputTokens = 0;
+      let outputEstimated = true;
+
       if (config.preset === 'gemini') {
         const json = (await res.json()) as GeminiGenerateResponse;
         const inline = json.candidates?.[0]?.content?.parts?.find(
@@ -452,11 +492,25 @@ export async function synthesizeCloudAudio(params: {
           const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
           const wavBytes = wrapPcmInWav(rawBytes, sampleRate || 24000, 1, 16);
           blob = new Blob([wavBytes], { type: 'audio/wav' });
+          const sec = rawBytes.length / ((sampleRate || 24000) * 2);
+          outputTokens = Math.round(sec * 25);
         } else {
           blob = new Blob([rawBytes], { type: inline.mimeType || 'audio/wav' });
+          const sec = Math.max(0.5, (rawBytes.length - 44) / 48000);
+          outputTokens = Math.round(sec * 25);
+        }
+
+        if (typeof json.usageMetadata?.promptTokenCount === 'number') {
+          inputTokens = json.usageMetadata.promptTokenCount;
+          inputEstimated = false;
+        }
+        if (typeof json.usageMetadata?.candidatesTokenCount === 'number') {
+          outputTokens = json.usageMetadata.candidatesTokenCount;
+          outputEstimated = false;
         }
       } else {
         blob = await res.blob();
+        outputTokens = Math.round(Math.max(1, blob.size / 16000) * 25);
       }
 
       if (!blob || blob.size === 0) {
@@ -467,6 +521,14 @@ export async function synthesizeCloudAudio(params: {
         setLastCloudError(err.message);
         throw err;
       }
+
+      recordCloudUsage({
+        modelId: config.modelId,
+        inputTokens,
+        outputTokens,
+        inputEstimated,
+        outputEstimated,
+      });
 
       clearLastCloudError();
       void db.cloudAudioCache.put({
@@ -483,7 +545,7 @@ export async function synthesizeCloudAudio(params: {
       if (err instanceof DOMException && err.name === 'AbortError') {
         const timeoutErr = new CloudTtsError(
           'timeout',
-          'انتهت مهلة الاتصال بالمزوّد السحابي (30 ثانية).',
+          `انتهت مهلة الاتصال بالمزوّد السحابي (${Math.round(dynamicTimeoutMs / 1000)} ثانية).`,
         );
         setLastCloudError(timeoutErr.message);
         throw timeoutErr;

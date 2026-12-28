@@ -592,6 +592,12 @@ export default function App() {
                   )
                 }
                 onUpdateSettings={handleUpdateSettings}
+                savedProgress={
+                  (activePlaybackBook || currentBook)
+                    ? progressMap.get((activePlaybackBook || currentBook)!.id) || null
+                    : null
+                }
+                onResumeSaved={(prog) => playbackController.resumeFromSaved(prog)}
                 onBack={() =>
                   setActiveTab(
                     prevTabBeforeListening === 'listening'

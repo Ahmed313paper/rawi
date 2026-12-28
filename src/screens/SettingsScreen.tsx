@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { CloudByokPanel } from '../components/CloudByokPanel';
 import { NeuralPackPanel } from '../components/NeuralPackPanel';
+import { getUsageSummary } from '../lib/tts/usageTracker';
 import type {
   AppSettings,
   AudioEngineId,
@@ -178,6 +179,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     onNotify('تم مسح جميع البيانات المحلية.');
   };
 
+  const todayUsage = getUsageSummary('today');
+
   const menuRows: Array<{
     id: Exclude<SettingsSubPage, null>;
     title: string;
@@ -196,6 +199,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       title: 'الصوت وفواصل التنفّس',
       subtitle: 'مصدر الصوت، السرعة، النبرة، والوقفات',
       Icon: Mic,
+      badge:
+        todayUsage.totalRequests > 0
+          ? `اليوم: ${todayUsage.totalRequests} طلباً · ${todayUsage.anyEstimated ? '~' : ''}${todayUsage.totalTokens}`
+          : undefined,
     },
     {
       id: 'neural',
@@ -719,6 +726,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     }
                     className="rawi-range"
                   />
+                  {settings.audioEngine === 'cloud_byok' && (
+                    <p
+                      dir="rtl"
+                      className="mt-1.5 text-[11px] leading-relaxed"
+                      style={{ color: 'var(--rawi-text-soft)' }}
+                    >
+                      يفضّل إبقاء السرعة بين 0.94 و1.00 والتحكّم بالبطء من قالب الأسلوب
+                      لحفظ صفاء الصوت.
+                    </p>
+                  )}
                 </div>
 
                 <div dir="ltr">

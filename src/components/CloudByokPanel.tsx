@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Loader2, Play, Trash2 } from 'lucide-react';
-import type { AppSettings, CloudProviderPreset } from '../types/rawi';
+import { Eye, EyeOff, KeyRound, Loader2, Play, Plus, Trash2 } from 'lucide-react';
+import type {
+  AppSettings,
+  CloudChunkSizeMode,
+  CloudDiacriticsMode,
+  CloudProviderPreset,
+  PronunciationRule,
+} from '../types/rawi';
 import { clearCloudAudioCache, getCloudCacheStats } from '../lib/db/database';
 import {
   clearLastCloudError,
@@ -8,12 +14,17 @@ import {
   synthesizeCloudAudio,
 } from '../lib/tts/cloudTtsClient';
 import {
+  GEMINI_MODEL_OPTIONS,
+  STYLE_PRESETS,
+} from '../lib/tts/cloudTextPrep';
+import {
   clearCloudApiKey,
   getCloudApiKey,
   maskApiKey,
   setCloudApiKey,
 } from '../lib/tts/secretStore';
 import { formatBytes } from '../lib/text/direction';
+import { CloudUsageCard } from './CloudUsageCard';
 
 interface CloudByokPanelProps {
   settings: AppSettings;
@@ -52,12 +63,6 @@ const PRESET_DEFAULTS: Record<
   },
 };
 
-const GEMINI_MODEL_SUGGESTIONS = [
-  'gemini-3.8-flash-tts',
-  'gemini-3.8-flash-lite-tts',
-  'gemini-2.5-flash-tts',
-];
-
 const GEMINI_VOICES = [
   'Kore',
   'Puck',
@@ -90,6 +95,11 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
     count: 0,
   });
   const [lastError, setLastError] = useState<string>(() => getLastCloudError());
+  const [usageRefreshKey, setUsageRefreshKey] = useState(0);
+
+  // Pronunciation dictionary input drafts
+  const [ruleSource, setRuleSource] = useState('');
+  const [ruleTarget, setRuleTarget] = useState('');
 
   const refreshCache = async () => {
     const stats = await getCloudCacheStats();
@@ -102,16 +112,21 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
 
   const cfg = settings.cloudConfig;
   const isGemini = cfg.preset === 'gemini';
+  const pronunciationMap: PronunciationRule[] = cfg.pronunciationMap || [];
 
   const handlePresetChange = (preset: CloudProviderPreset) => {
     const defaults = PRESET_DEFAULTS[preset];
     void onUpdateSettings({
       cloudConfig: {
+        ...cfg,
         preset,
         baseUrl: defaults.baseUrl,
         modelId: defaults.modelId,
         voiceId: defaults.voiceId,
-        style: preset === 'gemini' ? cfg.style || '' : '',
+        style:
+          preset === 'gemini'
+            ? cfg.style || STYLE_PRESETS[0].prompt
+            : '',
       },
     });
     setTestStatus(null);
@@ -136,6 +151,31 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
     setDraftKey('');
     setTestStatus(null);
     onNotify('تم حذف مفتاح API من الجهاز.');
+  };
+
+  const handleAddRule = () => {
+    const src = ruleSource.trim();
+    const tgt = ruleTarget.trim();
+    if (!src || !tgt) {
+      onNotify('أدخل الكلمة الأصلية والنطق المطلوب.');
+      return;
+    }
+    const next: PronunciationRule[] = [
+      ...pronunciationMap,
+      { id: `pr_${Date.now()}`, source: src, target: tgt },
+    ];
+    void onUpdateSettings({
+      cloudConfig: { ...cfg, pronunciationMap: next },
+    });
+    setRuleSource('');
+    setRuleTarget('');
+  };
+
+  const handleDeleteRule = (id: string) => {
+    const next = pronunciationMap.filter((r) => r.id !== id);
+    void onUpdateSettings({
+      cloudConfig: { ...cfg, pronunciationMap: next },
+    });
   };
 
   const handleTestVoice = async () => {
@@ -174,6 +214,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
       });
       await refreshCache();
       setLastError('');
+      setUsageRefreshKey((k) => k + 1);
     } catch (err) {
       const msg =
         err instanceof Error
@@ -181,6 +222,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
           : 'تعذّر الاتصال بالراوي السحابي.';
       setTestStatus({ ok: false, message: msg });
       setLastError(getLastCloudError() || msg);
+      setUsageRefreshKey((k) => k + 1);
     } finally {
       setTesting(false);
     }
@@ -296,16 +338,16 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
           />
           {isGemini && (
             <div dir="ltr" className="mt-2 flex flex-wrap gap-1.5">
-              {GEMINI_MODEL_SUGGESTIONS.map((m) => {
-                const active = cfg.modelId.trim() === m;
+              {GEMINI_MODEL_OPTIONS.map((m) => {
+                const active = cfg.modelId.trim() === m.id;
                 return (
                   <button
-                    key={m}
+                    key={m.id}
                     type="button"
                     translate="no"
                     onClick={() =>
                       void onUpdateSettings({
-                        cloudConfig: { ...cfg, modelId: m },
+                        cloudConfig: { ...cfg, modelId: m.id },
                       })
                     }
                     className="font-mono-ltr rounded-full px-2.5 py-1 text-[10px] font-semibold"
@@ -318,7 +360,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
                         : 'var(--rawi-text-muted)',
                     }}
                   >
-                    {m}
+                    {m.label}
                   </button>
                 );
               })}
@@ -385,43 +427,278 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
         </div>
       </div>
 
-      {/* Optional Narration Style for Gemini 3.8 TTS */}
+      {/* Style Presets & Free Text (Gemini 3.8*) */}
       {isGemini && (
-        <div>
+        <div className="flex flex-col gap-2">
           <label
             htmlFor="rawi-cloud-style"
-            className="mb-1.5 block text-xs font-semibold"
+            className="text-xs font-semibold"
             style={{ color: 'var(--rawi-text-soft)' }}
           >
             أسلوب/نبرة الإلقاء (اختياري)
           </label>
+          <div className="flex flex-wrap gap-1.5">
+            {STYLE_PRESETS.map((preset) => {
+              const active = (cfg.style || '').trim() === preset.prompt;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() =>
+                    void onUpdateSettings({
+                      cloudConfig: { ...cfg, style: preset.prompt },
+                    })
+                  }
+                  className="rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                  style={{
+                    backgroundColor: active
+                      ? 'var(--rawi-accent-tint)'
+                      : 'var(--rawi-surface-2)',
+                    color: active
+                      ? 'var(--rawi-primary)'
+                      : 'var(--rawi-text-muted)',
+                  }}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
           <input
             id="rawi-cloud-style"
             type="text"
-            placeholder="مثال: calm warm Arabic audiobook narration"
+            dir="ltr"
+            placeholder="Deep, calm dark fantasy audiobook narrator..."
             value={cfg.style || ''}
             onChange={(e) =>
               void onUpdateSettings({
                 cloudConfig: { ...cfg, style: e.target.value },
               })
             }
-            className="h-11 w-full rounded-xl px-3 text-xs outline-none"
+            className="font-mono-ltr h-11 w-full rounded-xl px-3 text-xs outline-none"
             style={{
               backgroundColor: 'var(--rawi-surface-2)',
               color: 'var(--rawi-text)',
             }}
           />
-          <p className="mt-1 text-[11px]" style={{ color: 'var(--rawi-text-soft)' }}>
+          <p className="text-[11px]" style={{ color: 'var(--rawi-text-soft)' }}>
             يُرسل مع نماذج{' '}
             <span dir="ltr" translate="no" className="font-mono-ltr">
               gemini-3.8-*
             </span>{' '}
-            فقط. تُطبَّق سرعة القراءة محلياً دون تغيير طبقة الصوت.
+            فقط.
           </p>
         </div>
       )}
 
-      {/* API Key — clean stacked RTL layout so eye icon never overlaps text */}
+      {/* Chunk Size & Auto 429 Model Fallback */}
+      <div
+        className="flex flex-col gap-3 rounded-2xl p-3.5"
+        style={{ backgroundColor: 'var(--rawi-surface-2)' }}
+      >
+        <div>
+          <p className="mb-2 text-xs font-bold">حجم المقطع السحابي</p>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+            {(
+              [
+                { id: 'short', label: 'قصير (بدء سريع · ~80 كلمة)' },
+                { id: 'balanced', label: 'متوازن (موصى به · ~200 كلمة)' },
+                { id: 'economy', label: 'اقتصادي (توفير الرصيد · ~350 كلمة)' },
+              ] as Array<{ id: CloudChunkSizeMode; label: string }>
+            ).map((opt) => {
+              const active = (cfg.chunkSizeMode || 'balanced') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    void onUpdateSettings({
+                      cloudConfig: { ...cfg, chunkSizeMode: opt.id },
+                    })
+                  }
+                  className="rounded-xl px-2.5 py-2 text-[11px] font-semibold"
+                  style={{
+                    backgroundColor: active
+                      ? 'var(--rawi-primary)'
+                      : 'var(--rawi-surface)',
+                    color: active
+                      ? 'var(--rawi-on-primary)'
+                      : 'var(--rawi-text-muted)',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {isGemini && (
+          <button
+            type="button"
+            onClick={() =>
+              void onUpdateSettings({
+                cloudConfig: {
+                  ...cfg,
+                  autoModelFallbackOn429: cfg.autoModelFallbackOn429 === false,
+                },
+              })
+            }
+            className="flex items-center justify-between gap-2 border-t pt-2.5 text-right"
+            style={{ borderColor: 'var(--rawi-border)' }}
+          >
+            <div>
+              <p className="text-xs font-bold">
+                التبديل التلقائي لنموذج اقتصادي عند 429
+              </p>
+              <p className="text-[11px]" style={{ color: 'var(--rawi-text-muted)' }}>
+                ينتقل بسلاسة إلى Flash-Lite ثم 3.1-Preview ثم صوت الجهاز
+              </p>
+            </div>
+            <span
+              className="shrink-0 text-xs font-bold"
+              style={{
+                color:
+                  cfg.autoModelFallbackOn429 !== false
+                    ? 'var(--rawi-primary)'
+                    : 'var(--rawi-text-soft)',
+              }}
+            >
+              {cfg.autoModelFallbackOn429 !== false ? 'مفعّل' : 'متوقف'}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {/* Non-Destructive Text Prep: Diacritics, Punctuation, Pronunciation Dictionary */}
+      <div
+        className="flex flex-col gap-3 rounded-2xl p-3.5"
+        style={{ backgroundColor: 'var(--rawi-surface-2)' }}
+      >
+        <p className="text-xs font-bold">تجهيز النص عند الإرسال (غير مُدمّر)</p>
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {(
+            [
+              { id: 'keep', label: 'إبقاء تشكيل النص كما هو (موصى به)' },
+              { id: 'strip', label: 'إزالة التشكيل عند الإرسال' },
+            ] as Array<{ id: CloudDiacriticsMode; label: string }>
+          ).map((opt) => {
+            const active = (cfg.diacriticsMode || 'keep') === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() =>
+                  void onUpdateSettings({
+                    cloudConfig: { ...cfg, diacriticsMode: opt.id },
+                  })
+                }
+                className="rounded-xl px-2.5 py-2 text-[11px] font-semibold"
+                style={{
+                  backgroundColor: active
+                    ? 'var(--rawi-accent-tint)'
+                    : 'var(--rawi-surface)',
+                  color: active ? 'var(--rawi-primary)' : 'var(--rawi-text-muted)',
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            void onUpdateSettings({
+              cloudConfig: {
+                ...cfg,
+                normalizePunctuation: cfg.normalizePunctuation === false,
+              },
+            })
+          }
+          className="flex items-center justify-between gap-2 text-right text-xs"
+        >
+          <span>تطبيع علامات الترقيم (…. / !!! / ؟؟؟)</span>
+          <span
+            className="font-bold"
+            style={{
+              color:
+                cfg.normalizePunctuation !== false
+                  ? 'var(--rawi-primary)'
+                  : 'var(--rawi-text-soft)',
+            }}
+          >
+            {cfg.normalizePunctuation !== false ? 'مفعّل' : 'متوقف'}
+          </span>
+        </button>
+
+        {/* Pronunciation Map */}
+        <div className="border-t pt-2.5" style={{ borderColor: 'var(--rawi-border)' }}>
+          <p className="mb-2 text-[11px] font-bold">قاموس نطق الأسماء (محلي)</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="text"
+              placeholder="الكلمة في الرواية"
+              value={ruleSource}
+              onChange={(e) => setRuleSource(e.target.value)}
+              className="h-9 min-w-[110px] flex-1 rounded-xl px-2.5 text-xs outline-none"
+              style={{
+                backgroundColor: 'var(--rawi-surface)',
+                color: 'var(--rawi-text)',
+              }}
+            />
+            <input
+              type="text"
+              placeholder="النطق المُرسَل"
+              value={ruleTarget}
+              onChange={(e) => setRuleTarget(e.target.value)}
+              className="h-9 min-w-[110px] flex-1 rounded-xl px-2.5 text-xs outline-none"
+              style={{
+                backgroundColor: 'var(--rawi-surface)',
+                color: 'var(--rawi-text)',
+              }}
+            />
+            <button
+              type="button"
+              onClick={handleAddRule}
+              aria-label="إضافة قاعدة نطق"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+              style={{
+                backgroundColor: 'var(--rawi-primary)',
+                color: 'var(--rawi-on-primary)',
+              }}
+            >
+              <Plus size={16} />
+            </button>
+          </div>
+          {pronunciationMap.length > 0 && (
+            <div className="mt-2 flex flex-col gap-1">
+              {pronunciationMap.map((rule) => (
+                <div
+                  key={rule.id}
+                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px]"
+                  style={{ backgroundColor: 'var(--rawi-surface)' }}
+                >
+                  <span className="truncate">
+                    {rule.source} → <span className="font-bold">{rule.target}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRule(rule.id)}
+                    aria-label={`حذف قاعدة ${rule.source}`}
+                    style={{ color: 'var(--rawi-danger)' }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* API Key — clean stacked RTL layout */}
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label
@@ -562,6 +839,9 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
           </button>
         </div>
       )}
+
+      {/* Local Token, RPD & Estimated Cost Counter */}
+      <CloudUsageCard refreshKey={usageRefreshKey} onNotify={onNotify} />
 
       {/* Local Cloud Audio Cache */}
       <div

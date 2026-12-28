@@ -10,7 +10,15 @@ export type BookmarkColor = 'teal' | 'amber' | 'rose' | 'slate';
 
 export type AudioEngineId = 'system' | 'neural_local' | 'cloud_byok';
 export type CloudProviderPreset = 'gemini' | 'openai' | 'elevenlabs' | 'custom';
+export type CloudDiacriticsMode = 'keep' | 'strip';
+export type CloudChunkSizeMode = 'short' | 'balanced' | 'economy';
 export type NeuralPackStatus = 'not_installed' | 'ready' | 'needs_setup';
+
+export interface PronunciationRule {
+  id: string;
+  source: string;
+  target: string;
+}
 
 export interface CloudTtsConfig {
   preset: CloudProviderPreset;
@@ -18,6 +26,11 @@ export interface CloudTtsConfig {
   modelId: string;
   voiceId: string;
   style?: string;
+  diacriticsMode?: CloudDiacriticsMode;
+  normalizePunctuation?: boolean;
+  pronunciationMap?: PronunciationRule[];
+  autoModelFallbackOn429?: boolean;
+  chunkSizeMode?: CloudChunkSizeMode;
 }
 
 export const DEFAULT_CLOUD_CONFIG: CloudTtsConfig = {
@@ -25,6 +38,12 @@ export const DEFAULT_CLOUD_CONFIG: CloudTtsConfig = {
   baseUrl: 'https://api.openai.com',
   modelId: 'tts-1',
   voiceId: 'alloy',
+  style: '',
+  diacriticsMode: 'keep',
+  normalizePunctuation: true,
+  pronunciationMap: [],
+  autoModelFallbackOn429: true,
+  chunkSizeMode: 'balanced',
 };
 
 export interface NeuralVoicePack {
@@ -132,6 +151,13 @@ export interface ReadingProgress {
   audioTimeSec: number;
   percentComplete: number;
   updatedAt: number;
+  /** Exact word persistence fields (v2.0+) */
+  sentenceIndex?: number;
+  wordIndexInSentence?: number;
+  globalWordIndex?: number;
+  currentWordText?: string;
+  audioOffsetSec?: number;
+  engineId?: AudioEngineId;
 }
 
 export interface AppSettings {

@@ -23,6 +23,7 @@ import type {
   Chapter,
   PauseProfile,
   PlaybackSnapshot,
+  ReadingProgress,
   SleepTimerMode,
   SpeechChunk,
 } from '../types/rawi';
@@ -56,6 +57,8 @@ interface ListeningScreenProps {
   onSetSleepTimer: (mode: SleepTimerMode) => void;
   onPreviewVoice: (sampleText: string) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  savedProgress?: ReadingProgress | null;
+  onResumeSaved?: (progress: ReadingProgress) => void;
   onBack: () => void;
 }
 
@@ -94,6 +97,8 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
   onSetSleepTimer,
   onPreviewVoice,
   onUpdateSettings,
+  savedProgress,
+  onResumeSaved,
   onBack,
 }) => {
   const [speedSheet, setSpeedSheet] = useState(false);
@@ -281,6 +286,39 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
             {snapshot.errorMessage}
           </div>
         )}
+
+        {/* Quiet Resume Word Pill */}
+        {!isPlaying &&
+          !isAudioMode &&
+          savedProgress &&
+          savedProgress.currentWordText &&
+          onResumeSaved &&
+          chunks.length > 0 && (
+            <div
+              className="mb-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--rawi-accent-tint)',
+                color: 'var(--rawi-text)',
+              }}
+            >
+              <span className="min-w-0 flex-1 truncate">
+                متابعة من كلمة: «{savedProgress.currentWordText}» · جملة{' '}
+                {(savedProgress.sentenceIndex ?? savedProgress.chunkIndex) + 1}/
+                {chunks.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => onResumeSaved(savedProgress)}
+                className="shrink-0 rounded-full px-3 py-1 text-[11px] font-bold"
+                style={{
+                  backgroundColor: 'var(--rawi-primary)',
+                  color: 'var(--rawi-on-primary)',
+                }}
+              >
+                استئناف
+              </button>
+            </div>
+          )}
 
         {/* Borderless, Airy Teleprompter */}
         <div className="rawi-scroll my-2 min-h-0 flex-1 overflow-y-auto px-1 py-6">

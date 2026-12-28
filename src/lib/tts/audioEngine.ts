@@ -165,12 +165,72 @@ export function buildCloudChunkGroup(
     endIndex = i;
   }
 
-  return {
+    return {
     startIndex,
     endIndex,
     combinedText: parts.join(' '),
     count: parts.length,
   };
+}
+
+/**
+ * Word-based chunk grouper for `cloud_byok` (strictly splits at sentence boundaries).
+ */
+export function buildCloudChunkGroupByWords(
+  chunks: Array<{ index: number; text: string; spokenText: string; isParagraphEnd?: boolean }>,
+  startIndex: number,
+  targetWords: number,
+): {
+  startIndex: number;
+  endIndex: number;
+  combinedText: string;
+  count: number;
+  wordCount: number;
+} {
+  const first = chunks[startIndex];
+  if (!first) {
+    return { startIndex, endIndex: startIndex, combinedText: '', count: 0, wordCount: 0 };
+  }
+
+  const countWordsIn = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0);
+  const maxWords = Math.max(targetWords, Math.round(targetWords * 1.25));
+  const parts: string[] = [first.spokenText.trim()];
+  let endIndex = startIndex;
+  let totalWords = countWordsIn(parts[0]);
+
+  for (let i = startIndex + 1; i < chunks.length; i += 1) {
+    const nextText = chunks[i].spokenText.trim();
+    if (!nextText) break;
+    const nextWords = countWordsIn(nextText);
+    if (totalWords + nextWords > maxWords && totalWords >= Math.round(targetWords * 0.5)) {
+      break;
+    }
+    if (chunks[i - 1].isParagraphEnd && totalWords >= targetWords) {
+      break;
+    }
+    parts.push(nextText);
+    totalWords += nextWords;
+    endIndex = i;
+    if (totalWords >= targetWords) {
+      break;
+    }
+  }
+
+  return {
+    startIndex,
+    endIndex,
+    combinedText: parts.join(' '),
+    count: parts.length,
+    wordCount: totalWords,
+  };
+}
+
+export function getGeminiModelShortLabel(modelId: string): string {
+  const m = modelId.toLowerCase();
+  if (m.includes('lite')) return 'Flash-Lite';
+  if (m.includes('3.1')) return '3.1-Preview';
+  if (m.includes('2.5')) return '2.5-Flash';
+  return 'Flash';
 }
 
 /**
