@@ -7,21 +7,21 @@
   --rawi-bg: #f6f8f8;
   --rawi-surface: #ffffff;
   --rawi-surface-2: #edf2f2;
-  --rawi-border: rgba(15, 32, 32, 0.09);
-  --rawi-border-strong: rgba(15, 32, 32, 0.16);
+  --rawi-border: rgba(15, 32, 32, 0.08);
+  --rawi-border-strong: rgba(15, 32, 32, 0.14);
   --rawi-text: #0f1c1c;
   --rawi-text-muted: #506161;
   --rawi-text-soft: #6c7d7d;
   --rawi-primary: #115e59;
   --rawi-primary-hover: #0f4e4a;
   --rawi-on-primary: #ffffff;
-  --rawi-accent-tint: rgba(123, 201, 201, 0.24);
+  --rawi-accent-tint: rgba(123, 201, 201, 0.18);
   --rawi-word-tint: rgba(123, 201, 201, 0.42);
-  --rawi-sentence-tint: rgba(123, 201, 201, 0.18);
+  --rawi-sentence-tint: rgba(123, 201, 201, 0.15);
   --rawi-danger: #b91c1c;
   --rawi-danger-bg: rgba(185, 28, 28, 0.09);
   --rawi-warning: #92400e;
-  --rawi-warning-bg: rgba(217, 119, 6, 0.12);
+  --rawi-warning-bg: rgba(217, 119, 6, 0.11);
   --rawi-paper-bg: #f7f1e3;
   --rawi-paper-surface: #efe6d2;
   --rawi-paper-text: #2a2218;
@@ -32,20 +32,20 @@
 }
 
 .dark {
-  --rawi-bg: #0c1212;
-  --rawi-surface: #131c1c;
-  --rawi-surface-2: #1a2626;
-  --rawi-border: rgba(226, 242, 242, 0.09);
-  --rawi-border-strong: rgba(226, 242, 242, 0.18);
-  --rawi-text: #edf4f4;
+  --rawi-bg: #0b1111;
+  --rawi-surface: #121a1a;
+  --rawi-surface-2: #192424;
+  --rawi-border: rgba(255, 255, 255, 0.07);
+  --rawi-border-strong: rgba(255, 255, 255, 0.15);
+  --rawi-text: #eef5f5;
   --rawi-text-muted: #9eb3b3;
   --rawi-text-soft: #758a8a;
   --rawi-primary: #7bc9c9;
   --rawi-primary-hover: #91d5d5;
   --rawi-on-primary: #0b1b1b;
-  --rawi-accent-tint: rgba(123, 201, 201, 0.16);
+  --rawi-accent-tint: rgba(123, 201, 201, 0.15);
   --rawi-word-tint: rgba(123, 201, 201, 0.34);
-  --rawi-sentence-tint: rgba(123, 201, 201, 0.13);
+  --rawi-sentence-tint: rgba(123, 201, 201, 0.14);
   --rawi-danger: #f87171;
   --rawi-danger-bg: rgba(248, 113, 113, 0.14);
   --rawi-warning: #fbbf24;
@@ -56,8 +56,8 @@
   --rawi-bg: #000000;
   --rawi-surface: #0a0f0f;
   --rawi-surface-2: #111919;
-  --rawi-border: rgba(226, 242, 242, 0.11);
-  --rawi-border-strong: rgba(226, 242, 242, 0.2);
+  --rawi-border: rgba(255, 255, 255, 0.08);
+  --rawi-border-strong: rgba(255, 255, 255, 0.18);
 }
 
 @layer base {
@@ -106,7 +106,6 @@
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
-/* Safe-area helpers ready for Capacitor 8 Android */
 @layer utilities {
   .pt-safe {
     padding-top: var(--rawi-safe-top);
@@ -117,12 +116,12 @@
   }
 }
 
-/* Custom slim range input */
+/* Custom hairline range input */
 input[type='range'].rawi-range {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 4px;
+  height: 3px;
   border-radius: 9999px;
   background: var(--rawi-surface-2);
   outline: none;
@@ -131,72 +130,108 @@ input[type='range'].rawi-range {
 input[type='range'].rawi-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 9999px;
   background: var(--rawi-primary);
   cursor: pointer;
   border: 2px solid var(--rawi-surface);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
 }
 
 input[type='range'].rawi-range::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 9999px;
   background: var(--rawi-primary);
   cursor: pointer;
   border: 2px solid var(--rawi-surface);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
 }
 
-/* Subtle GPU-only equalizer bars for Listening view */
-@keyframes rawiEqBounce {
+/* =====================================================================
+ * RAWI v1.1.0 Choreographed 1.5s (1500ms) Intro Icon Animation
+ * GPU-only (transform + opacity)
+ * 0-450ms   : Book unfolds
+ * 320-880ms : 7 equalizer bars rise symmetrically from center spine
+ * 520-1080ms: Lower-left square pixels drift gently outward
+ * 880-1220ms: Identity wordmark & captions settle
+ * 1240-1500ms: Overlay exits smoothly
+ * ===================================================================== */
+
+@keyframes rawiBookUnfold {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) scaleX(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) scaleX(1);
+  }
+}
+
+@keyframes rawiBarRise {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.12);
+  }
+  65% {
+    opacity: 1;
+    transform: scaleY(1.1);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes rawiBarPlayPulse {
   0%,
   100% {
-    transform: scaleY(0.28);
+    transform: scaleY(0.38);
   }
   50% {
     transform: scaleY(1);
   }
 }
 
-.rawi-eq-bar {
-  transform-origin: center bottom;
-  will-change: transform;
-  transform: scaleY(0.32);
-}
-
-.rawi-eq-playing .rawi-eq-bar {
-  animation: rawiEqBounce var(--eq-dur, 1.1s) ease-in-out infinite;
-  animation-delay: var(--eq-delay, 0s);
-}
-
-/* Splash animations — GPU-only transform/opacity */
-@keyframes rawiSplashFadeOut {
-  from {
-    opacity: 1;
-  }
-  to {
+@keyframes rawiPixelDrift {
+  0% {
     opacity: 0;
+    transform: translate(6px, -6px) scale(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1);
   }
 }
 
-@keyframes rawiSplashRise {
-  from {
+@keyframes rawiIdentitySettle {
+  0% {
     opacity: 0;
-    transform: translateY(10px) scale(0.97);
+    transform: translateY(8px);
   }
-  to {
+  100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
+  }
+}
+
+@keyframes rawiSplashOverlayExit {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.03);
   }
 }
 
 @keyframes rawiSheetIn {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translateY(18px);
   }
   to {
     opacity: 1;
@@ -204,36 +239,70 @@ input[type='range'].rawi-range::-moz-range-thumb {
   }
 }
 
-.rawi-splash-card {
-  animation: rawiSplashRise 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+.rawi-anim-book {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  opacity: 0;
+  animation: rawiBookUnfold 450ms cubic-bezier(0.22, 1, 0.36, 1) 0ms forwards;
+}
+
+.rawi-anim-bar {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  opacity: 0;
+  animation: rawiBarRise 420ms cubic-bezier(0.22, 1, 0.36, 1) var(--bar-delay, 320ms) forwards;
+}
+
+.rawi-anim-pixel {
+  transform-box: fill-box;
+  transform-origin: center center;
+  opacity: 0;
+  animation: rawiPixelDrift 440ms cubic-bezier(0.22, 1, 0.36, 1) var(--px-delay, 520ms) forwards;
+}
+
+.rawi-playing-bar {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: rawiBarPlayPulse var(--play-dur, 1s) ease-in-out var(--play-delay, 0s) infinite;
+}
+
+.rawi-splash-identity {
+  opacity: 0;
+  animation: rawiIdentitySettle 340ms cubic-bezier(0.22, 1, 0.36, 1) 880ms forwards;
 }
 
 .rawi-splash-exit {
-  animation: rawiSplashFadeOut 320ms ease-out forwards;
+  animation: rawiSplashOverlayExit 260ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 
 .rawi-sheet-in {
-  animation: rawiSheetIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: rawiSheetIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* Reduced motion honors static crisp icon + gentle fade */
 @media (prefers-reduced-motion: reduce) {
-  .rawi-eq-playing .rawi-eq-bar {
-    animation: none;
-    transform: scaleY(0.62);
-  }
-  .rawi-splash-card,
-  .rawi-splash-exit,
+  .rawi-anim-book,
+  .rawi-anim-bar,
+  .rawi-anim-pixel,
+  .rawi-splash-identity,
   .rawi-sheet-in {
-    animation: none;
-    opacity: 1;
-    transform: none;
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .rawi-playing-bar {
+    animation: none !important;
+    transform: scaleY(0.75) !important;
+  }
+  .rawi-splash-exit {
+    animation: rawiSplashOverlayExit 160ms linear forwards;
   }
 }
 
-/* Custom calm scrollbar */
+/* Calm subtle scrollbar */
 .rawi-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 .rawi-scroll::-webkit-scrollbar-track {

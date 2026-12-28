@@ -42,6 +42,7 @@ export default function App() {
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('autostart') === '1';
 
+  const [splashKey, setSplashKey] = useState(0);
   const [showSplash, setShowSplash] = useState(!skipSplash);
   const [ready, setReady] = useState(false);
 
@@ -55,6 +56,7 @@ export default function App() {
   );
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [voices, setVoices] = useState<TtsVoiceInfo[]>([]);
+  const [voicesLoaded, setVoicesLoaded] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabId>('library');
   const [prevTabBeforeListening, setPrevTabBeforeListening] =
@@ -64,7 +66,6 @@ export default function App() {
   const [prevTabBeforeSettings, setPrevTabBeforeSettings] =
     useState<TabId>('library');
 
-  // Shared sheet toggles so Android Predictive Back can unwind them cleanly
   const [addSheetOpen, setAddSheetOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
   const [aaOpen, setAaOpen] = useState(false);
@@ -87,10 +88,15 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 2600);
+    }, 2400);
   }, []);
 
-  // Apply theme class to documentElement whenever settings.theme or system preference changes
+  const replaySplash = useCallback(() => {
+    setSplashKey((k) => k + 1);
+    setShowSplash(true);
+  }, []);
+
+  // Theme class syncing
   useEffect(() => {
     const apply = () => {
       const root = document.documentElement;
@@ -153,7 +159,6 @@ export default function App() {
     });
   }, []);
 
-  // Boot sequence: seed demo book if empty, load Dexie data, attach TTS subscription
   useEffect(() => {
     let active = true;
     const unsub = playbackController.subscribe((snap) => {
@@ -171,15 +176,18 @@ export default function App() {
       const loadedVoices = await playbackController.getVoices();
       if (!active) return;
       setVoices(loadedVoices);
+      setVoicesLoaded(true);
       setReady(true);
     };
     void boot();
 
-    // Refresh voices lazily if browser populates them late
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const onVoices = () => {
         void playbackController.getVoices().then((v) => {
-          if (active) setVoices(v);
+          if (active) {
+            setVoices(v);
+            setVoicesLoaded(true);
+          }
         });
       };
       window.speechSynthesis.addEventListener('voiceschanged', onVoices);
@@ -196,7 +204,6 @@ export default function App() {
     };
   }, [reloadDatabaseState]);
 
-  // Keep progressMap gently synced when playback snapshot changes chapter/chunk
   useEffect(() => {
     if (!snapshot.bookId) return;
     if (snapshot.status === 'paused' || snapshot.status === 'idle') {
@@ -350,7 +357,7 @@ export default function App() {
     [activeTab, currentBook, snapshot.bookId, chaptersByBookId, progressMap, settings],
   );
 
-  // Android Predictive Back hook: window.__MIRVA_BACK__()
+  // Android Predictive Back hook
   useEffect(() => {
     window.__MIRVA_BACK__ = (): boolean => {
       if (tocOpen) {
@@ -375,7 +382,9 @@ export default function App() {
         return true;
       }
       if (activeTab === 'listening') {
-        setActiveTab(prevTabBeforeListening === 'listening' ? 'library' : prevTabBeforeListening);
+        setActiveTab(
+          prevTabBeforeListening === 'listening' ? 'library' : prevTabBeforeListening,
+        );
         return true;
       }
       if (activeTab === 'reader' || activeTab === 'bookmarks') {
@@ -398,8 +407,18 @@ export default function App() {
     prevTabBeforeListening,
   ]);
 
+  // Focused screens hide root header & bottom nav for calm immersion (no double headers!)
+  const isFocusedMode = activeTab === 'reader' || activeTab === 'listening';
+
+  // Hide mini-player inside Reader if pointing to the exact same book & chapter being read
+  const isSameAsReaderChapter =
+    activeTab === 'reader' &&
+    snapshot.bookId === currentBook?.id &&
+    snapshot.chapterIndex === readerChapterIdx;
+
   const showMiniPlayer =
     activeTab !== 'listening' &&
+    !isSameAsReaderChapter &&
     Boolean(activePlaybackBook) &&
     (snapshot.status === 'playing' ||
       snapshot.status === 'paused' ||
@@ -410,7 +429,9 @@ export default function App() {
       className="relative flex h-[100dvh] w-full flex-col overflow-hidden"
       style={{ backgroundColor: 'var(--rawi-bg)', color: 'var(--rawi-text)' }}
     >
-      {showSplash && <SplashOverlay onDone={() => setShowSplash(false)} />}
+      {showSplash && (
+        <SplashOverlay key={splashKey} onDone={() => setShowSplash(false)} />
+      )}
 
       {settingsOpen ? (
         <SettingsScreen
@@ -432,29 +453,34 @@ export default function App() {
               settings.ttsPitch,
             )
           }
+          onReplaySplash={replaySplash}
           onDataChanged={reloadDatabaseState}
           onNotify={notify}
         />
       ) : (
         <>
-          <RootHeader
-            onOpenSettings={() => {
-              setPrevTabBeforeSettings(activeTab);
-              setSettingsSubPage(null);
-              setSettingsOpen(true);
-            }}
-          />
+          {!isFocusedMode && (
+            <RootHeader
+              onOpenSettings={() => {
+                setPrevTabBeforeSettings(activeTab);
+                setSettingsSubPage(null);
+                setSettingsOpen(true);
+              }}
+            />
+          )}
 
           <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {!ready ? (
-              <div className="flex flex-1 items-center justify-center text-sm" style={{ color: 'var(--rawi-text-muted)' }}>
+              <div
+                className="flex flex-1 items-center justify-center text-sm"
+                style={{ color: 'var(--rawi-text-muted)' }}
+              >
                 جارٍ تجهيز المكتبة المحلية...
               </div>
             ) : activeTab === 'library' ? (
               <LibraryScreen
                 books={books}
                 progressMap={progressMap}
-                chaptersByBookId={chaptersByBookId}
                 onOpenReader={(b) => void handleOpenReader(b)}
                 onOpenListening={(b) => void handleOpenListening(b)}
                 onLibraryChanged={reloadDatabaseState}
@@ -493,9 +519,12 @@ export default function App() {
                 settings={settings}
                 snapshot={snapshot}
                 voices={voices}
+                voicesLoaded={voicesLoaded}
                 onTogglePlay={() => playbackController.togglePlay()}
                 onPrev={() => playbackController.prevChunk()}
                 onNext={() => playbackController.nextChunk()}
+                onPrevChapter={() => playbackController.prevChapter()}
+                onNextChapter={() => playbackController.nextChapter()}
                 onJumpChunk={(chIdx, chunkIdx) =>
                   playbackController.jumpToChunk(chIdx, chunkIdx, true)
                 }
@@ -505,8 +534,22 @@ export default function App() {
                 onSetSleepTimer={(mode: SleepTimerMode) =>
                   playbackController.setSleepTimer(mode)
                 }
+                onPreviewVoice={(sample) =>
+                  playbackController.previewVoice(
+                    sample,
+                    settings.ttsVoiceName,
+                    settings.ttsRate,
+                    settings.ttsPitch,
+                  )
+                }
                 onUpdateSettings={handleUpdateSettings}
-                onBackToLibrary={() => setActiveTab('library')}
+                onBack={() =>
+                  setActiveTab(
+                    prevTabBeforeListening === 'listening'
+                      ? 'library'
+                      : prevTabBeforeListening,
+                  )
+                }
               />
             ) : (
               <BookmarksScreen
@@ -526,6 +569,10 @@ export default function App() {
                       autoPlay: false,
                     });
                   }
+                }}
+                onOpenReaderDefault={() => {
+                  if (currentBook) void handleOpenReader(currentBook);
+                  else setActiveTab('library');
                 }}
                 onUpdateNote={handleUpdateBookmarkNote}
                 onDeleteBookmark={handleDeleteBookmark}
@@ -547,11 +594,12 @@ export default function App() {
             />
           )}
 
-          <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />
+          {!isFocusedMode && (
+            <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />
+          )}
         </>
       )}
 
-      {/* Subtle Transient Notification Toast */}
       {toast && (
         <div
           role="status"

@@ -165,7 +165,7 @@ export interface PlaybackSnapshot {
 
 export interface LibraryExportPayload {
   app: 'RAWI';
-  version: '1.0.0';
+  version: '1.0.0' | '1.1.0';
   exportedAt: number;
   books: Book[];
   chapters: Chapter[];

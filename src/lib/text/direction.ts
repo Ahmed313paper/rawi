@@ -1,8 +1,11 @@
-import type { BookLanguage, TextDir } from '../../types/rawi';
+import type { BookLanguage, ReadingProgress, TextDir } from '../../types/rawi';
 
 const ARABIC_CHAR_RE =
   /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g;
 const LATIN_CHAR_RE = /[A-Za-z]/g;
+
+export const MISSING_ARABIC_VOICE_NOTICE =
+  'لم يعثر المتصفّح على صوت عربي مثبّت، لذلك قد لا يُنطَق النص العربي أو يظهر بصوت غير واضح. ثبّت حزمة اللغة العربية في إعدادات الصوت بجهازك، أو جرّب داخل تطبيق أندرويد.';
 
 export function detectTextLanguage(text: string): {
   language: BookLanguage;
@@ -36,6 +39,45 @@ export function detectParagraphDir(paragraph: string, fallback: TextDir = 'rtl')
   const latinCount = (trimmed.match(LATIN_CHAR_RE) || []).length;
   if (arabicCount === 0 && latinCount === 0) return fallback;
   return arabicCount >= latinCount ? 'rtl' : 'ltr';
+}
+
+/** Determines whether a speech chunk is predominantly Arabic script. */
+export function isArabicChunk(text: string): boolean {
+  const arabicCount = (text.match(ARABIC_CHAR_RE) || []).length;
+  if (arabicCount === 0) return false;
+  const latinCount = (text.match(LATIN_CHAR_RE) || []).length;
+  return arabicCount >= latinCount;
+}
+
+/**
+ * Single authoritative completion rule: a book is complete ONLY when
+ * percentComplete reaches 100 (final chapter & final chunk/end finished).
+ */
+export function isBookComplete(progress?: Pick<ReadingProgress, 'percentComplete'> | null): boolean {
+  if (!progress) return false;
+  return progress.percentComplete >= 100;
+}
+
+/**
+ * Formats playback rate cleanly without trailing zeros:
+ * 0.6x, 0.75x, 0.9x, 1x, 1.25x, 1.5x, 1.75x, 2x
+ */
+export function formatRate(rate: number): string {
+  const clamped = Math.max(0.6, Math.min(2.0, Number.isFinite(rate) ? rate : 1));
+  const rounded = Math.round(clamped * 100) / 100;
+  return `${Number(rounded.toFixed(2))}x`;
+}
+
+/**
+ * Strips raw script suffixes (e.g. #Guru, #Cyrl, #Latn, #Hans) and noisy
+ * engine prefixes so voice lists stay calm and readable.
+ */
+export function cleanVoiceDisplayName(rawName: string): string {
+  return rawName
+    .replace(/#[A-Za-z0-9_-]+/g, '')
+    .replace(/\s*\(\s*\)\s*/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 export function countWords(text: string): number {

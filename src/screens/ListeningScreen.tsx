@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Gauge,
@@ -9,7 +11,10 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  SkipBack,
+  SkipForward,
   Wind,
+  X,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -21,9 +26,14 @@ import type {
   SleepTimerMode,
   SpeechChunk,
 } from '../types/rawi';
-import { detectParagraphDir, formatTimeSec } from '../lib/text/direction';
+import {
+  detectParagraphDir,
+  formatRate,
+  formatTimeSec,
+  MISSING_ARABIC_VOICE_NOTICE,
+} from '../lib/text/direction';
 import { chunkChapterParagraphs } from '../lib/tts/speechChunker';
-import type { TtsVoiceInfo } from '../lib/tts/ttsAdapter';
+import { groupVoicesByLanguage, type TtsVoiceInfo } from '../lib/tts/ttsAdapter';
 import { RawiLogo } from '../components/RawiLogo';
 import { BottomSheet } from '../components/BottomSheet';
 
@@ -33,28 +43,37 @@ interface ListeningScreenProps {
   settings: AppSettings;
   snapshot: PlaybackSnapshot;
   voices: TtsVoiceInfo[];
+  voicesLoaded: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
+  onPrevChapter: () => void;
+  onNextChapter: () => void;
   onJumpChunk: (chapterIndex: number, chunkIndex: number) => void;
   onSeekAudio: (sec: number) => void;
   onSkipAudio: (deltaSec: number) => void;
   onSetRate: (rate: number) => void;
   onSetSleepTimer: (mode: SleepTimerMode) => void;
+  onPreviewVoice: (sampleText: string) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
-  onBackToLibrary: () => void;
+  onBack: () => void;
 }
 
-const SPEED_PRESETS = [0.75, 0.9, 1.0, 1.15, 1.35, 1.6, 2.0];
+const SPEED_PRESETS = [0.6, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2];
 const SLEEP_OPTIONS: Array<{ value: SleepTimerMode; label: string }> = [
-  { value: null, label: 'إيقاف المؤقت' },
-  { value: 10, label: '10 دقائق' },
-  { value: 15, label: '15 دقيقة' },
-  { value: 30, label: '30 دقيقة' },
-  { value: 45, label: '45 دقيقة' },
-  { value: 60, label: '60 دقيقة' },
+  { value: null, label: 'إيقاف' },
+  { value: 10, label: '10 د' },
+  { value: 15, label: '15 د' },
+  { value: 30, label: '30 د' },
+  { value: 45, label: '45 د' },
+  { value: 60, label: '60 د' },
   { value: 'chapter', label: 'نهاية الفصل' },
 ];
+
+const SAMPLE_ARABIC =
+  'مرحباً بك في راوي. القراءة الهادئة تمنح الكلمات مساحةً للتنفس، وتُعين الذهن على الفهم.';
+const SAMPLE_ENGLISH =
+  'Welcome to Rawi. Calm reading gives words room to breathe and settle in memory.';
 
 export const ListeningScreen: React.FC<ListeningScreenProps> = ({
   book,
@@ -62,27 +81,42 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
   settings,
   snapshot,
   voices,
+  voicesLoaded,
   onTogglePlay,
   onPrev,
   onNext,
+  onPrevChapter,
+  onNextChapter,
   onJumpChunk,
   onSeekAudio,
   onSkipAudio,
   onSetRate,
   onSetSleepTimer,
+  onPreviewVoice,
   onUpdateSettings,
-  onBackToLibrary,
+  onBack,
 }) => {
   const [speedSheet, setSpeedSheet] = useState(false);
   const [voiceSheet, setVoiceSheet] = useState(false);
   const [sleepSheet, setSleepSheet] = useState(false);
   const [pauseSheet, setPauseSheet] = useState(false);
+  const [otherLangsExpanded, setOtherLangsExpanded] = useState(false);
+  const [dismissedVoiceNotice, setDismissedVoiceNotice] = useState(false);
 
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
   const isPlaying = snapshot.status === 'playing' || snapshot.status === 'loading';
   const isAudioMode = book?.kind === 'audio';
   const currentChapter = chapters[snapshot.chapterIndex] || chapters[0] || null;
+
+  const groupedVoices = useMemo(() => groupVoicesByLanguage(voices), [voices]);
+  const hasArabicVoice = groupedVoices.arabic.length > 0;
+  const showMissingArabicNotice =
+    !isAudioMode &&
+    voicesLoaded &&
+    !hasArabicVoice &&
+    book?.language !== 'en' &&
+    !dismissedVoiceNotice;
 
   const chunks: SpeechChunk[] = useMemo(() => {
     if (!currentChapter || isAudioMode) return [];
@@ -106,42 +140,39 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
 
   useEffect(() => {
     if (activeLineRef.current) {
-      activeLineRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      });
+      activeLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [snapshot.chunkIndex, snapshot.cueIndex]);
 
   if (!book) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+      <div className="flex h-full flex-1 flex-col items-center justify-center px-6 text-center">
         <p className="text-base font-bold">لا يوجد كتاب قيد الاستماع</p>
         <p className="mt-1 text-sm" style={{ color: 'var(--rawi-text-muted)' }}>
           اختر كتاباً أو ملفاً صوتياً من المكتبة لبدء جلسة استماع هادئة.
         </p>
         <button
           type="button"
-          onClick={onBackToLibrary}
+          onClick={onBack}
           className="mt-5 min-h-[44px] rounded-2xl px-6 text-sm font-semibold"
           style={{
             backgroundColor: 'var(--rawi-primary)',
             color: 'var(--rawi-on-primary)',
           }}
         >
-          تصفّح المكتبة
+          العودة إلى المكتبة
         </button>
       </div>
     );
   }
 
-  const sleepRemainingLabel = (() => {
+  const sleepLabel = (() => {
     if (snapshot.sleepTimerMode === 'chapter') return 'نهاية الفصل';
     if (typeof snapshot.sleepTimerMode === 'number' && snapshot.sleepTimerEndsAt) {
       const secsLeft = Math.max(0, Math.ceil((snapshot.sleepTimerEndsAt - Date.now()) / 1000));
       return formatTimeSec(secsLeft);
     }
-    return 'مؤقت النوم';
+    return 'المؤقّت';
   })();
 
   const pauseLabel: Record<PauseProfile, string> = {
@@ -177,71 +208,82 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-4 pt-4 pb-4">
-        {/* Compact Visual Stage */}
-        <div className="flex shrink-0 flex-col items-center text-center">
-          <div
-            className={`flex items-center gap-4 ${isPlaying ? 'rawi-eq-playing' : ''}`}
-          >
-            {/* Left subtle equalizer */}
-            <div className="flex h-7 items-end gap-1" aria-hidden="true">
-              {[0.9, 1.2, 0.8].map((dur, idx) => (
-                <span
-                  key={idx}
-                  className="rawi-eq-bar h-full w-1 rounded-full"
-                  style={{
-                    backgroundColor: 'var(--rawi-brand)',
-                    ['--eq-dur' as string]: `${dur}s`,
-                    ['--eq-delay' as string]: `${idx * 0.18}s`,
-                  }}
-                />
-              ))}
-            </div>
-
-            <RawiLogo size={46} variant="badge" />
-
-            {/* Right subtle equalizer */}
-            <div className="flex h-7 items-end gap-1" aria-hidden="true">
-              {[1.0, 1.25, 0.85].map((dur, idx) => (
-                <span
-                  key={idx}
-                  className="rawi-eq-bar h-full w-1 rounded-full"
-                  style={{
-                    backgroundColor: 'var(--rawi-brand)',
-                    ['--eq-dur' as string]: `${dur}s`,
-                    ['--eq-delay' as string]: `${(idx + 1) * 0.16}s`,
-                  }}
-                />
-              ))}
+      {/* One Compact Top Strip: Playing mini-badge + title/chapter RIGHT, back arrow LEFT */}
+      <header
+        className="shrink-0 pt-safe"
+        style={{ borderBottom: '1px solid var(--rawi-border)' }}
+      >
+        <div className="mx-auto flex h-[54px] max-w-3xl items-center justify-between gap-3 px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <RawiLogo
+              size={30}
+              variant={isPlaying ? 'playing' : 'static'}
+              className="shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-sm font-bold leading-tight">{book.title}</h1>
+              <p
+                className="mt-0.5 truncate text-[11px] tabular-nums"
+                style={{ color: 'var(--rawi-text-muted)' }}
+              >
+                {isAudioMode
+                  ? book.author
+                  : `الفصل ${snapshot.chapterIndex + 1} من ${chapters.length}`}
+              </p>
             </div>
           </div>
 
-          <h1 className="mt-3 max-w-md truncate text-base font-bold">{book.title}</h1>
-          <p className="mt-0.5 truncate text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
-            {currentChapter?.title || book.author}
-          </p>
-
-          {snapshot.errorMessage && (
-            <p
-              className="mt-2 rounded-xl px-3 py-1.5 text-xs"
-              style={{
-                backgroundColor: 'var(--rawi-warning-bg)',
-                color: 'var(--rawi-warning)',
-              }}
-            >
-              {snapshot.errorMessage}
-            </p>
-          )}
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="رجوع"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--rawi-surface-2)]"
+            style={{ color: 'var(--rawi-text-muted)' }}
+          >
+            <ArrowLeft size={20} />
+          </button>
         </div>
+      </header>
 
-        {/* Teleprompter Area */}
-        <div
-          className="rawi-scroll my-4 min-h-0 flex-1 overflow-y-auto rounded-3xl px-4 py-6"
-          style={{
-            backgroundColor: 'var(--rawi-surface)',
-            border: '1px solid var(--rawi-border)',
-          }}
-        >
+      <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-4 pt-3 pb-4 pb-safe">
+        {/* Honest Dismissible Missing Arabic Voice Notice */}
+        {showMissingArabicNotice && (
+          <div
+            role="status"
+            className="mb-2 flex shrink-0 items-start gap-2.5 rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed"
+            style={{
+              backgroundColor: 'var(--rawi-warning-bg)',
+              color: 'var(--rawi-warning)',
+            }}
+          >
+            <p className="flex-1">{MISSING_ARABIC_VOICE_NOTICE}</p>
+            <button
+              type="button"
+              onClick={() => setDismissedVoiceNotice(true)}
+              aria-label="إخفاء التنبيه"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-black/10"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* Playback error feedback (never silently skipped!) */}
+        {snapshot.errorMessage && (
+          <div
+            role="alert"
+            className="mb-2 shrink-0 rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed"
+            style={{
+              backgroundColor: 'var(--rawi-danger-bg)',
+              color: 'var(--rawi-danger)',
+            }}
+          >
+            {snapshot.errorMessage}
+          </div>
+        )}
+
+        {/* Borderless, Airy Teleprompter */}
+        <div className="rawi-scroll my-2 min-h-0 flex-1 overflow-y-auto px-1 py-6">
           {isAudioMode ? (
             cues.length > 0 ? (
               <div className="flex flex-col gap-3">
@@ -255,17 +297,18 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                       type="button"
                       dir={dir}
                       onClick={() => onSeekAudio(cue.startMs / 1000)}
-                      className={`w-full rounded-2xl px-4 py-2.5 text-start transition-colors ${
+                      className={`w-full rounded-2xl px-4 py-2.5 text-start transition-opacity ${
                         dir === 'rtl' ? 'font-reader-naskh' : ''
                       }`}
                       style={{
                         backgroundColor: isActive
                           ? 'var(--rawi-sentence-tint)'
                           : 'transparent',
-                        color: isActive ? 'var(--rawi-text)' : 'var(--rawi-text-muted)',
-                        fontSize: isActive ? '1.25rem' : '1.05rem',
+                        color: 'var(--rawi-text)',
+                        opacity: isActive ? 1 : 0.4,
+                        fontSize: isActive ? '1.3rem' : '1.08rem',
                         fontWeight: isActive ? 600 : 400,
-                        lineHeight: 1.75,
+                        lineHeight: 1.8,
                       }}
                     >
                       {cue.text}
@@ -277,12 +320,12 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
               <div className="flex h-full flex-col items-center justify-center text-center">
                 <p className="text-sm font-semibold">ملف صوتي جاهز للتشغيل</p>
                 <p className="mt-1 text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
-                  لم يتم إرفاق ملف نص متزامن (SRT / VTT / LRC) لهذا الكتاب الصوتي.
+                  لم يُرفَق نص متزامن لهذا التسجيل الصوتي.
                 </p>
               </div>
             )
           ) : (
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-3.5">
               {chunks.map((chunk) => {
                 const isActive = chunk.index === snapshot.chunkIndex;
                 const dir = detectParagraphDir(chunk.text, book.dir);
@@ -300,11 +343,11 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                       backgroundColor: isActive
                         ? 'var(--rawi-sentence-tint)'
                         : 'transparent',
-                      color: isActive ? 'var(--rawi-text)' : 'var(--rawi-text-muted)',
-                      fontSize: isActive ? '1.3rem' : '1.05rem',
+                      color: 'var(--rawi-text)',
+                      opacity: isActive ? 1 : 0.4,
+                      fontSize: isActive ? '1.32rem' : '1.08rem',
                       fontWeight: isActive ? 600 : 400,
-                      lineHeight: 1.8,
-                      opacity: isActive ? 1 : 0.78,
+                      lineHeight: 1.85,
                     }}
                   >
                     {renderHighlightedChunk(chunk, isActive)}
@@ -315,10 +358,10 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
           )}
         </div>
 
-        {/* Scrubber + Counter */}
-        <div className="shrink-0">
+        {/* Hairline Scrubber + Counter */}
+        <div className="shrink-0 pt-2">
           {isAudioMode ? (
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1.5">
               <input
                 type="range"
                 min={0}
@@ -327,10 +370,11 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                 value={Math.min(snapshot.audioTimeSec, snapshot.audioDurationSec || 1)}
                 onChange={(e) => onSeekAudio(Number(e.target.value))}
                 aria-label="تقديم أو تأخير الصوت"
+                dir="ltr"
                 className="rawi-range"
               />
               <div
-                className="flex items-center justify-between text-xs tabular-nums"
+                className="flex items-center justify-between text-[11px] tabular-nums"
                 style={{ color: 'var(--rawi-text-muted)' }}
               >
                 <span dir="ltr">{formatTimeSec(snapshot.audioTimeSec)}</span>
@@ -338,7 +382,7 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
               </div>
             </div>
           ) : (
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1.5">
               <input
                 type="range"
                 min={0}
@@ -351,23 +395,20 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                 aria-label="التنقل بين الجمل"
                 className="rawi-range"
               />
-              <div
-                className="flex items-center justify-between text-xs tabular-nums"
+              <p
+                className="text-center text-[11px] font-medium tabular-nums"
                 style={{ color: 'var(--rawi-text-muted)' }}
               >
-                <span>
-                  الجملة {chunks.length > 0 ? snapshot.chunkIndex + 1 : 0} من {chunks.length}
-                </span>
-                <span>
-                  الفصل {snapshot.chapterIndex + 1} من {chapters.length}
-                </span>
-              </div>
+                الجملة {chunks.length > 0 ? snapshot.chunkIndex + 1 : 0}/{chunks.length}
+                <span className="mx-1.5" aria-hidden="true">·</span>
+                الفصل {snapshot.chapterIndex + 1}/{chapters.length}
+              </p>
             </div>
           )}
 
-          {/* Transport Row */}
-          <div className="mt-3 flex items-center justify-center gap-3 sm:gap-5">
-            {isAudioMode && (
+          {/* Balanced Symmetric Transport Row */}
+          <div className="mt-4 flex items-center justify-center gap-3 sm:gap-5">
+            {isAudioMode ? (
               <button
                 type="button"
                 onClick={() => onSkipAudio(-15)}
@@ -375,18 +416,29 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                 className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--rawi-surface-2)]"
                 style={{ color: 'var(--rawi-text-muted)' }}
               >
-                <RotateCw size={20} />
+                <RotateCw size={19} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={snapshot.chapterIndex <= 0}
+                onClick={onPrevChapter}
+                aria-label="الفصل السابق"
+                className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--rawi-surface-2)] disabled:opacity-30"
+                style={{ color: 'var(--rawi-text-muted)' }}
+              >
+                <SkipForward size={19} />
               </button>
             )}
 
             <button
               type="button"
               onClick={onPrev}
-              aria-label="السابق"
-              className="flex h-12 w-12 items-center justify-center rounded-full transition-colors hover:bg-[var(--rawi-surface-2)]"
+              aria-label="الجملة السابقة"
+              className="flex h-12 w-12 items-center justify-center rounded-full transition-colors hover:opacity-90"
               style={{
-                backgroundColor: 'var(--rawi-surface)',
-                border: '1px solid var(--rawi-border)',
+                backgroundColor: 'var(--rawi-surface-2)',
+                color: 'var(--rawi-text)',
               }}
             >
               <ChevronRight size={22} />
@@ -412,17 +464,17 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
             <button
               type="button"
               onClick={onNext}
-              aria-label="التالي"
-              className="flex h-12 w-12 items-center justify-center rounded-full transition-colors hover:bg-[var(--rawi-surface-2)]"
+              aria-label="الجملة التالية"
+              className="flex h-12 w-12 items-center justify-center rounded-full transition-colors hover:opacity-90"
               style={{
-                backgroundColor: 'var(--rawi-surface)',
-                border: '1px solid var(--rawi-border)',
+                backgroundColor: 'var(--rawi-surface-2)',
+                color: 'var(--rawi-text)',
               }}
             >
               <ChevronLeft size={22} />
             </button>
 
-            {isAudioMode && (
+            {isAudioMode ? (
               <button
                 type="button"
                 onClick={() => onSkipAudio(15)}
@@ -430,45 +482,56 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                 className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--rawi-surface-2)]"
                 style={{ color: 'var(--rawi-text-muted)' }}
               >
-                <RotateCcw size={20} />
+                <RotateCcw size={19} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={snapshot.chapterIndex >= chapters.length - 1}
+                onClick={onNextChapter}
+                aria-label="الفصل التالي"
+                className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--rawi-surface-2)] disabled:opacity-30"
+                style={{ color: 'var(--rawi-text-muted)' }}
+              >
+                <SkipBack size={19} />
               </button>
             )}
           </div>
 
-          {/* Utility Action Buttons */}
+          {/* Single Slim Row of 4 Tonal Borderless Utility Pills */}
           <div className="mt-4 grid grid-cols-4 gap-2">
             <button
               type="button"
               onClick={() => setSpeedSheet(true)}
-              className="flex min-h-[42px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold"
+              className="flex h-11 items-center justify-center gap-1.5 rounded-2xl px-2 text-xs font-semibold tabular-nums"
               style={{
                 backgroundColor: 'var(--rawi-surface-2)',
                 color: 'var(--rawi-text)',
               }}
             >
-              <Gauge size={16} />
-              <span className="tabular-nums" dir="ltr">
-                {snapshot.rate.toFixed(2).replace(/\.00$/, '')}x
+              <Gauge size={14} />
+              <span dir="ltr" translate="no">
+                {formatRate(snapshot.rate)}
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => setVoiceSheet(true)}
-              className="flex min-h-[42px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold"
+              className="flex h-11 items-center justify-center gap-1.5 rounded-2xl px-2 text-xs font-semibold"
               style={{
                 backgroundColor: 'var(--rawi-surface-2)',
                 color: 'var(--rawi-text)',
               }}
             >
-              <Mic size={16} />
+              <Mic size={14} />
               <span>الصوت</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSleepSheet(true)}
-              className="flex min-h-[42px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold"
+              className="flex h-11 items-center justify-center gap-1.5 rounded-2xl px-2 text-xs font-semibold tabular-nums"
               style={{
                 backgroundColor: snapshot.sleepTimerMode
                   ? 'var(--rawi-accent-tint)'
@@ -478,29 +541,27 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                   : 'var(--rawi-text)',
               }}
             >
-              <Moon size={16} />
-              <span className="truncate max-w-full tabular-nums">
-                {sleepRemainingLabel}
-              </span>
+              <Moon size={14} />
+              <span className="truncate">{sleepLabel}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setPauseSheet(true)}
-              className="flex min-h-[42px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold"
+              className="flex h-11 items-center justify-center gap-1.5 rounded-2xl px-2 text-xs font-semibold"
               style={{
                 backgroundColor: 'var(--rawi-surface-2)',
                 color: 'var(--rawi-text)',
               }}
             >
-              <Wind size={16} />
+              <Wind size={14} />
               <span>{pauseLabel[settings.pauseProfile]}</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Speed Sheet */}
+      {/* Speed Sheet: Strict LTR Slider & Symmetric 2x4 Grid */}
       <BottomSheet
         open={speedSheet}
         onClose={() => setSpeedSheet(false)}
@@ -508,24 +569,40 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
       >
         <div className="flex flex-col gap-5">
           <div className="text-center">
-            <span className="text-3xl font-bold tabular-nums" dir="ltr">
-              {snapshot.rate.toFixed(2).replace(/\.00$/, '')}x
+            <span
+              className="text-3xl font-bold tabular-nums"
+              dir="ltr"
+              translate="no"
+            >
+              {formatRate(snapshot.rate)}
             </span>
           </div>
-          <input
-            type="range"
-            min={0.6}
-            max={2.0}
-            step={0.05}
-            value={snapshot.rate}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              onSetRate(v);
-              void onUpdateSettings({ ttsRate: v });
-            }}
-            className="rawi-range"
-          />
-          <div className="grid grid-cols-4 gap-2">
+
+          <div dir="ltr">
+            <input
+              type="range"
+              min={0.6}
+              max={2.0}
+              step={0.05}
+              value={snapshot.rate}
+              aria-label="شريط سرعة القراءة"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                onSetRate(v);
+                void onUpdateSettings({ ttsRate: v });
+              }}
+              className="rawi-range"
+            />
+            <div
+              className="mt-1.5 flex justify-between text-[11px] tabular-nums"
+              style={{ color: 'var(--rawi-text-soft)' }}
+            >
+              <span>0.6x</span>
+              <span>2x</span>
+            </div>
+          </div>
+
+          <div dir="ltr" className="grid grid-cols-4 gap-2">
             {SPEED_PRESETS.map((preset) => {
               const active = Math.abs(snapshot.rate - preset) < 0.03;
               return (
@@ -536,8 +613,8 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                     onSetRate(preset);
                     void onUpdateSettings({ ttsRate: preset });
                   }}
-                  className="min-h-[42px] rounded-xl text-sm font-semibold tabular-nums"
-                  dir="ltr"
+                  className="min-h-[44px] rounded-xl text-sm font-semibold tabular-nums"
+                  translate="no"
                   style={{
                     backgroundColor: active
                       ? 'var(--rawi-primary)'
@@ -545,7 +622,7 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                     color: active ? 'var(--rawi-on-primary)' : 'var(--rawi-text)',
                   }}
                 >
-                  {preset}x
+                  {formatRate(preset)}
                 </button>
               );
             })}
@@ -553,77 +630,219 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
         </div>
       </BottomSheet>
 
-      {/* Voice Sheet */}
+      {/* Clean Grouped Voice Picker Sheet */}
       <BottomSheet
         open={voiceSheet}
         onClose={() => setVoiceSheet(false)}
         title="اختيار الصوت"
       >
-        {voices.length === 0 ? (
-          <p className="py-4 text-sm leading-relaxed" style={{ color: 'var(--rawi-text-muted)' }}>
-            لم يعرض المتصفح قائمة أصوات محلية بعد. يمكنك المتابعة بالوضع المتزامن الهادئ،
-            وستتوفّر أصوات النظام الأصلية بالكامل داخل نسخة أندرويد.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                void onUpdateSettings({ ttsVoiceName: '' });
-                setVoiceSheet(false);
-              }}
-              className="flex min-h-[50px] items-center justify-between rounded-2xl px-4 text-right text-sm font-semibold"
-              style={{
-                backgroundColor: !settings.ttsVoiceName
-                  ? 'var(--rawi-accent-tint)'
-                  : 'var(--rawi-surface-2)',
-              }}
+        <div className="flex flex-col gap-4">
+          {/* Smart Auto */}
+          <button
+            type="button"
+            onClick={() => {
+              void onUpdateSettings({ ttsVoiceName: '' });
+              setVoiceSheet(false);
+            }}
+            className="flex min-h-[54px] w-full items-center justify-between rounded-2xl px-4 text-right"
+            style={{
+              backgroundColor: !settings.ttsVoiceName
+                ? 'var(--rawi-accent-tint)'
+                : 'var(--rawi-surface-2)',
+              color: !settings.ttsVoiceName
+                ? 'var(--rawi-primary)'
+                : 'var(--rawi-text)',
+            }}
+          >
+            <div>
+              <p className="text-sm font-bold">تلقائي (ذكي حسب اللغة)</p>
+              <p className="text-xs opacity-80">
+                يوجه النص العربي لصوت عربي والإنجليزي لصوت إنجليزي
+              </p>
+            </div>
+          </button>
+
+          {/* Compact Sample Button */}
+          <button
+            type="button"
+            onClick={() =>
+              onPreviewVoice(hasArabicVoice ? SAMPLE_ARABIC : SAMPLE_ENGLISH)
+            }
+            className="flex min-h-[42px] items-center justify-center gap-2 rounded-2xl text-xs font-semibold"
+            style={{
+              backgroundColor: 'var(--rawi-surface-2)',
+              color: 'var(--rawi-text)',
+            }}
+          >
+            <Play size={14} />
+            <span>
+              {hasArabicVoice ? 'تجربة الصوت العربي' : 'تجربة الصوت (إنجليزي)'}
+            </span>
+          </button>
+
+          {/* Arabic Voices */}
+          <div>
+            <h3
+              className="mb-2 text-xs font-semibold"
+              style={{ color: 'var(--rawi-text-soft)' }}
             >
-              <span>تلقائي (يفضّل العربية المحلية)</span>
-            </button>
-            {voices.slice(0, 30).map((v) => {
-              const active = settings.ttsVoiceName === v.name;
-              return (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => {
-                    void onUpdateSettings({ ttsVoiceName: v.name });
-                    setVoiceSheet(false);
-                  }}
-                  className="flex min-h-[52px] items-center justify-between rounded-2xl px-4 py-2 text-right"
-                  style={{
-                    backgroundColor: active
-                      ? 'var(--rawi-accent-tint)'
-                      : 'var(--rawi-surface-2)',
-                  }}
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">{v.name}</p>
-                    <p className="text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
-                      <span dir="ltr" translate="no">
+              الأصوات العربية ({groupedVoices.arabic.length})
+            </h3>
+            {groupedVoices.arabic.length === 0 ? (
+              <p
+                className="rounded-2xl px-3.5 py-3 text-xs leading-relaxed"
+                style={{
+                  backgroundColor: 'var(--rawi-warning-bg)',
+                  color: 'var(--rawi-warning)',
+                }}
+              >
+                {MISSING_ARABIC_VOICE_NOTICE}
+              </p>
+            ) : (
+              <div className="flex flex-col divide-y rounded-2xl px-2" style={{ backgroundColor: 'var(--rawi-surface-2)' }}>
+                {groupedVoices.arabic.map((v) => {
+                  const active = settings.ttsVoiceName === v.name;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => {
+                        void onUpdateSettings({ ttsVoiceName: v.name });
+                        setVoiceSheet(false);
+                      }}
+                      className="flex min-h-[48px] w-full items-center justify-between gap-3 px-2 py-2 text-right"
+                      style={{
+                        borderColor: 'var(--rawi-border)',
+                        color: active ? 'var(--rawi-primary)' : 'var(--rawi-text)',
+                      }}
+                    >
+                      <span className="truncate text-sm font-semibold">
+                        {v.displayName}
+                      </span>
+                      <span
+                        className="font-mono-ltr shrink-0 text-[11px]"
+                        style={{ color: 'var(--rawi-text-soft)' }}
+                        translate="no"
+                      >
                         {v.lang}
                       </span>
-                      {' · '}
-                      {v.localService === true
-                        ? 'محلي'
-                        : v.localService === false
-                        ? 'يتطلب اتصالاً'
-                        : 'غير محدّد'}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        )}
+
+          {/* English Voices */}
+          {groupedVoices.english.length > 0 && (
+            <div>
+              <h3
+                className="mb-2 text-xs font-semibold"
+                style={{ color: 'var(--rawi-text-soft)' }}
+              >
+                الأصوات الإنجليزية ({groupedVoices.english.length})
+              </h3>
+              <div className="flex flex-col divide-y rounded-2xl px-2" style={{ backgroundColor: 'var(--rawi-surface-2)' }}>
+                {groupedVoices.english.slice(0, 14).map((v) => {
+                  const active = settings.ttsVoiceName === v.name;
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => {
+                        void onUpdateSettings({ ttsVoiceName: v.name });
+                        setVoiceSheet(false);
+                      }}
+                      className="flex min-h-[48px] w-full items-center justify-between gap-3 px-2 py-2 text-right"
+                      style={{
+                        borderColor: 'var(--rawi-border)',
+                        color: active ? 'var(--rawi-primary)' : 'var(--rawi-text)',
+                      }}
+                    >
+                      <span className="truncate text-sm font-semibold">
+                        {v.displayName}
+                      </span>
+                      <span
+                        className="font-mono-ltr shrink-0 text-[11px]"
+                        style={{ color: 'var(--rawi-text-soft)' }}
+                        translate="no"
+                      >
+                        {v.lang}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Other Languages Accordion (collapsed by default) */}
+          {groupedVoices.other.length > 0 && (
+            <div>
+              <button
+                type="button"
+                aria-expanded={otherLangsExpanded}
+                onClick={() => setOtherLangsExpanded((v) => !v)}
+                className="flex min-h-[44px] w-full items-center justify-between rounded-2xl px-3.5 text-xs font-semibold"
+                style={{
+                  backgroundColor: 'var(--rawi-surface-2)',
+                  color: 'var(--rawi-text-muted)',
+                }}
+              >
+                <span className="tabular-nums">
+                  لغات أخرى ({groupedVoices.other.length})
+                </span>
+                <ChevronDown
+                  size={16}
+                  className={`transition-transform ${
+                    otherLangsExpanded ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {otherLangsExpanded && (
+                <div className="mt-2 flex flex-col divide-y rounded-2xl px-2" style={{ backgroundColor: 'var(--rawi-surface-2)' }}>
+                  {groupedVoices.other.map((v) => {
+                    const active = settings.ttsVoiceName === v.name;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => {
+                          void onUpdateSettings({ ttsVoiceName: v.name });
+                          setVoiceSheet(false);
+                        }}
+                        className="flex min-h-[46px] w-full items-center justify-between gap-3 px-2 py-2 text-right"
+                        style={{
+                          borderColor: 'var(--rawi-border)',
+                          color: active ? 'var(--rawi-primary)' : 'var(--rawi-text)',
+                        }}
+                      >
+                        <span className="truncate text-sm font-medium">
+                          {v.displayName}
+                        </span>
+                        <span
+                          className="font-mono-ltr shrink-0 text-[11px]"
+                          style={{ color: 'var(--rawi-text-soft)' }}
+                          translate="no"
+                        >
+                          {v.lang}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </BottomSheet>
 
       {/* Sleep Timer Sheet */}
       <BottomSheet
         open={sleepSheet}
         onClose={() => setSleepSheet(false)}
-        title="مؤقت النوم"
+        title="مؤقّت النوم"
       >
         <div className="grid grid-cols-2 gap-2.5">
           {SLEEP_OPTIONS.map((opt) => {
@@ -636,7 +855,7 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                   onSetSleepTimer(opt.value);
                   setSleepSheet(false);
                 }}
-                className="min-h-[46px] rounded-2xl text-sm font-semibold"
+                className="min-h-[46px] rounded-2xl text-sm font-semibold tabular-nums"
                 style={{
                   backgroundColor: active
                     ? 'var(--rawi-primary)'
@@ -651,13 +870,13 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
         </div>
       </BottomSheet>
 
-      {/* Pause Profile Sheet */}
+      {/* Breathing Pause Profile Sheet */}
       <BottomSheet
         open={pauseSheet}
         onClose={() => setPauseSheet(false)}
-        title="فواصل التنفس"
+        title="فواصل التنفّس"
       >
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2">
           {(
             [
               {
@@ -691,12 +910,15 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                   backgroundColor: active
                     ? 'var(--rawi-accent-tint)'
                     : 'var(--rawi-surface-2)',
-                  border: active
-                    ? '1px solid var(--rawi-primary)'
-                    : '1px solid transparent',
+                  color: 'var(--rawi-text)',
                 }}
               >
-                <p className="text-sm font-bold">{item.title}</p>
+                <p
+                  className="text-sm font-bold"
+                  style={{ color: active ? 'var(--rawi-primary)' : 'var(--rawi-text)' }}
+                >
+                  {item.title}
+                </p>
                 <p className="mt-0.5 text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
                   {item.desc}
                 </p>

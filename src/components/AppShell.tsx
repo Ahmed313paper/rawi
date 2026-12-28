@@ -29,7 +29,7 @@ export const RootHeader: React.FC<TopHeaderProps> = ({ onOpenSettings }) => {
     >
       <div className="mx-auto flex h-[54px] max-w-5xl items-center justify-between px-4">
         <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
-          <RawiLogo size={32} variant="badge" />
+          <RawiLogo size={32} variant="static" />
           <span
             className="text-lg font-bold tracking-tight"
             style={{ color: 'var(--rawi-text)' }}

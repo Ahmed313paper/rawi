@@ -129,7 +129,7 @@ export async function exportLibraryJson(): Promise<string> {
 
   const payload: LibraryExportPayload = {
     app: 'RAWI',
-    version: '1.0.0',
+    version: '1.1.0',
     exportedAt: Date.now(),
     books,
     chapters,

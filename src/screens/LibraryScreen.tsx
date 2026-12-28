@@ -12,8 +12,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { Book, Chapter, ReadingProgress } from '../types/rawi';
-import { formatBytes, formatChapterCount, formatTimeSec } from '../lib/text/direction';
+import type { Book, ReadingProgress } from '../types/rawi';
+import { formatBytes, formatTimeSec, isBookComplete } from '../lib/text/direction';
 import { importTxtFile, importPastedText, buildBookFromChapters } from '../lib/importers/txtImporter';
 import { importEpubFile } from '../lib/importers/epubImporter';
 import { importPdfFile } from '../lib/importers/pdfImporter';
@@ -28,7 +28,6 @@ import { BottomSheet } from '../components/BottomSheet';
 interface LibraryScreenProps {
   books: Book[];
   progressMap: Map<string, ReadingProgress>;
-  chaptersByBookId: Map<string, Chapter[]>;
   onOpenReader: (book: Book) => void;
   onOpenListening: (book: Book) => void;
   onLibraryChanged: () => Promise<void>;
@@ -39,12 +38,11 @@ interface LibraryScreenProps {
 
 type FilterMode = 'all' | 'books' | 'audio' | 'completed';
 
-const AUDIO_WARN_BYTES = 150 * 1024 * 1024; // 150 MB
+const AUDIO_WARN_BYTES = 150 * 1024 * 1024;
 
 export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   books,
   progressMap,
-  chaptersByBookId,
   onOpenReader,
   onOpenListening,
   onLibraryChanged,
@@ -66,12 +64,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
-  // Paste state
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteAuthor, setPasteAuthor] = useState('');
   const [pasteContent, setPasteContent] = useState('');
 
-  // Audio import state
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [subtitleFile, setSubtitleFile] = useState<File | null>(null);
   const [audioTitle, setAudioTitle] = useState('');
@@ -88,20 +84,19 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
   const lastOpenedBook = sortedBooks[0] || null;
   const lastProgress = lastOpenedBook ? progressMap.get(lastOpenedBook.id) : undefined;
-  const lastChapterTitle = useMemo(() => {
-    if (!lastOpenedBook) return '';
-    const chList = chaptersByBookId.get(lastOpenedBook.id) || [];
-    const idx = lastProgress?.chapterIndex ?? 0;
-    return chList[idx]?.title || (lastOpenedBook.kind === 'audio' ? 'كتاب صوتي محلي' : 'الفصل الأول');
-  }, [lastOpenedBook, lastProgress, chaptersByBookId]);
+  const lastChapterMeta = lastOpenedBook
+    ? lastOpenedBook.kind === 'audio'
+      ? 'كتاب صوتي محلي'
+      : `الفصل ${(lastProgress?.chapterIndex ?? 0) + 1} من ${Math.max(1, lastOpenedBook.chapterCount)}`
+    : '';
 
   const filteredBooks = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sortedBooks.filter((b) => {
-      const pct = progressMap.get(b.id)?.percentComplete ?? 0;
+      const prog = progressMap.get(b.id);
       if (filter === 'books' && b.kind === 'audio') return false;
       if (filter === 'audio' && b.kind !== 'audio') return false;
-      if (filter === 'completed' && pct < 98) return false;
+      if (filter === 'completed' && !isBookComplete(prog)) return false;
       if (!q) return true;
       return (
         b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q)
@@ -123,7 +118,6 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
     setImporting(true);
     setImportError(null);
-
     try {
       const lower = file.name.toLowerCase();
       let bundle;
@@ -140,11 +134,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
       await saveImportedBook(bundle.book, bundle.chapters);
       await onLibraryChanged();
       onSetAddSheetOpen(false);
-      onNotify(`تمت إضافة «${bundle.book.title}» إلى المكتبة.`);
+      onNotify(`تمت إضافة «${bundle.book.title}».`);
     } catch (err) {
-      setImportError(
-        err instanceof Error ? err.message : 'تعذّر استيراد هذا الملف.',
-      );
+      setImportError(err instanceof Error ? err.message : 'تعذّر استيراد هذا الملف.');
     } finally {
       setImporting(false);
     }
@@ -216,18 +208,16 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         const subText = await subtitleFile.text();
         cues = parseSubtitleFile(subtitleFile.name, subText);
       }
+      const paragraphs =
+        cues && cues.length > 0
+          ? cues.map((c) => c.text)
+          : ['استمع إلى الكتاب الصوتي المحلي مباشرةً من شاشة الاستماع.'];
 
-      const paragraphs = cues && cues.length > 0 ? cues.map((c) => c.text) : ['استمع إلى الكتاب الصوتي المحلي مباشرةً من شاشة الاستماع.'];
       const bundle = buildBookFromChapters({
         title: audioTitle.trim() || audioFile.name,
         author: audioAuthor.trim() || 'ملف صوتي محلي',
         kind: 'audio',
-        rawChapters: [
-          {
-            title: audioTitle.trim() || 'التسجيل الكامل',
-            paragraphs,
-          },
-        ],
+        rawChapters: [{ title: audioTitle.trim() || 'التسجيل الكامل', paragraphs }],
       });
 
       bundle.book.audioMime = audioFile.type || 'audio/mpeg';
@@ -252,29 +242,17 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
       setAudioWarning(null);
       setAudioSheetOpen(false);
       onSetAddSheetOpen(false);
-      onNotify(`تمت إضافة الكتاب الصوتي «${bundle.book.title}».`);
+      onNotify(`تمت إضافة «${bundle.book.title}».`);
     } catch (err) {
-      setImportError(
-        err instanceof Error ? err.message : 'تعذّر حفظ الملف الصوتي.',
-      );
+      setImportError(err instanceof Error ? err.message : 'تعذّر حفظ الملف الصوتي.');
     } finally {
       setImporting(false);
     }
   };
 
-  const handleOpenEdit = (book: Book) => {
-    setMenuBookId(null);
-    setEditingBook(book);
-    setEditTitle(book.title);
-    setEditAuthor(book.author);
-  };
-
   const handleSaveEdit = async () => {
     if (!editingBook || !editTitle.trim()) return;
-    await updateBookMetadata(editingBook.id, {
-      title: editTitle,
-      author: editAuthor,
-    });
+    await updateBookMetadata(editingBook.id, { title: editTitle, author: editAuthor });
     setEditingBook(null);
     await onLibraryChanged();
     onNotify('تم تحديث بيانات الكتاب.');
@@ -288,10 +266,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     onNotify('تم حذف الكتاب من الجهاز.');
   };
 
+  const showFilterStrip = books.length >= 2 || filter !== 'all';
+
   return (
     <div className="rawi-scroll min-h-0 flex-1 overflow-y-auto overflow-x-clip">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 pt-5 pb-8">
-        {/* Hidden file inputs */}
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 pt-5 pb-10">
         <input
           ref={bookInputRef}
           type="file"
@@ -314,83 +293,50 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           onChange={handleSubtitlePick}
         />
 
-        {/* Calm Continue Reading Card */}
+        {/* Zone 1: Compact "متابعة القراءة" Hero Card (ONLY primary CTA on screen: استمع) */}
         {lastOpenedBook && (
           <section
             aria-label="متابعة القراءة"
             className="rounded-3xl p-5"
-            style={{
-              backgroundColor: 'var(--rawi-surface)',
-              border: '1px solid var(--rawi-border)',
-            }}
+            style={{ backgroundColor: 'var(--rawi-surface)' }}
           >
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 items-start gap-4">
-                <div
-                  className="flex h-16 w-12 shrink-0 items-center justify-center rounded-xl text-white shadow-sm"
-                  style={{ backgroundColor: lastOpenedBook.coverTint }}
-                  aria-hidden="true"
-                >
-                  {lastOpenedBook.kind === 'audio' ? (
-                    <Headphones size={22} />
-                  ) : (
-                    <BookOpen size={22} />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p
-                    className="text-xs font-medium"
-                    style={{ color: 'var(--rawi-text-soft)' }}
-                  >
-                    متابعة القراءة
-                  </p>
-                  <h1 className="mt-0.5 truncate text-lg font-bold leading-snug">
-                    {lastOpenedBook.title}
-                  </h1>
-                  <p
-                    className="mt-0.5 truncate text-sm"
-                    style={{ color: 'var(--rawi-text-muted)' }}
-                  >
-                    {lastOpenedBook.author}
-                    <span className="mx-1.5" aria-hidden="true"> · </span>
-                    {lastChapterTitle}
-                  </p>
-                </div>
+            <div className="flex items-start gap-4">
+              <div
+                className="flex h-16 w-12 shrink-0 items-center justify-center rounded-xl text-white"
+                style={{ backgroundColor: lastOpenedBook.coverTint }}
+                aria-hidden="true"
+              >
+                {lastOpenedBook.kind === 'audio' ? (
+                  <Headphones size={21} />
+                ) : (
+                  <BookOpen size={21} />
+                )}
               </div>
 
-              <div className="flex shrink-0 items-center gap-2.5">
-                {lastOpenedBook.kind !== 'audio' && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenReader(lastOpenedBook)}
-                    className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-semibold transition-colors sm:flex-none"
-                    style={{
-                      backgroundColor: 'var(--rawi-surface-2)',
-                      color: 'var(--rawi-text)',
-                    }}
-                  >
-                    <BookOpen size={17} />
-                    <span>اقرأ</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onOpenListening(lastOpenedBook)}
-                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-semibold transition-colors sm:flex-none"
-                  style={{
-                    backgroundColor: 'var(--rawi-accent-tint)',
-                    color: 'var(--rawi-primary)',
-                  }}
+              <div className="min-w-0 flex-1">
+                <p
+                  className="text-xs font-medium"
+                  style={{ color: 'var(--rawi-text-soft)' }}
                 >
-                  <Headphones size={17} />
-                  <span>استمع</span>
-                </button>
+                  متابعة القراءة
+                </p>
+                <h1 className="mt-0.5 text-lg font-bold leading-snug">
+                  {lastOpenedBook.title}
+                </h1>
+                <p
+                  className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs"
+                  style={{ color: 'var(--rawi-text-muted)' }}
+                >
+                  <span>{lastOpenedBook.author}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{lastChapterMeta}</span>
+                </p>
               </div>
             </div>
 
             <div className="mt-4 flex items-center gap-3">
               <div
-                className="h-1.5 flex-1 overflow-hidden rounded-full"
+                className="h-[3px] flex-1 overflow-hidden rounded-full"
                 style={{ backgroundColor: 'var(--rawi-surface-2)' }}
               >
                 <div
@@ -408,15 +354,45 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 {lastProgress?.percentComplete ?? 0}%
               </span>
             </div>
+
+            <div className="mt-4 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onOpenListening(lastOpenedBook)}
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-semibold transition-opacity hover:opacity-92 sm:flex-none sm:min-w-[140px]"
+                style={{
+                  backgroundColor: 'var(--rawi-primary)',
+                  color: 'var(--rawi-on-primary)',
+                }}
+              >
+                <Headphones size={17} />
+                <span>استمع</span>
+              </button>
+
+              {lastOpenedBook.kind !== 'audio' && (
+                <button
+                  type="button"
+                  onClick={() => onOpenReader(lastOpenedBook)}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-semibold transition-colors hover:opacity-90 sm:flex-none sm:min-w-[120px]"
+                  style={{
+                    backgroundColor: 'var(--rawi-surface-2)',
+                    color: 'var(--rawi-text)',
+                  }}
+                >
+                  <BookOpen size={17} />
+                  <span>اقرأ</span>
+                </button>
+              )}
+            </div>
           </section>
         )}
 
-        {/* Search + Filter + Add CTA Row */}
+        {/* Zone 2: One Compact Toolbar Row (search + compact tonal + إضافة) */}
         <section className="flex flex-col gap-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="relative flex-1">
+          <div className="flex items-center gap-2.5">
+            <div className="relative min-w-0 flex-1">
               <Search
-                size={18}
+                size={17}
                 className="pointer-events-none absolute top-1/2 right-3.5 -translate-y-1/2"
                 style={{ color: 'var(--rawi-text-soft)' }}
               />
@@ -426,10 +402,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="ابحث في مكتبتك..."
                 aria-label="ابحث في المكتبة"
-                className="h-11 w-full rounded-2xl pr-10 pl-4 text-sm outline-none transition-colors focus:ring-2 focus:ring-[var(--rawi-brand)]"
+                className="h-11 w-full rounded-2xl pr-10 pl-3 text-sm outline-none focus:ring-2 focus:ring-[var(--rawi-brand)]"
                 style={{
                   backgroundColor: 'var(--rawi-surface)',
-                  border: '1px solid var(--rawi-border)',
                   color: 'var(--rawi-text)',
                 }}
               />
@@ -441,84 +416,99 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 setImportError(null);
                 onSetAddSheetOpen(true);
               }}
-              className="flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-semibold transition-opacity hover:opacity-92"
+              className="flex h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-4 text-sm font-semibold transition-colors hover:opacity-90"
               style={{
-                backgroundColor: 'var(--rawi-primary)',
-                color: 'var(--rawi-on-primary)',
+                backgroundColor: books.length === 0 ? 'var(--rawi-primary)' : 'var(--rawi-accent-tint)',
+                color: books.length === 0 ? 'var(--rawi-on-primary)' : 'var(--rawi-primary)',
               }}
             >
               <Plus size={18} />
-              <span>إضافة كتاب</span>
+              <span>إضافة</span>
             </button>
           </div>
 
-          {/* Interactive filter segmented tabs */}
-          <div
-            className="flex items-center gap-1 self-start rounded-xl p-1"
-            style={{ backgroundColor: 'var(--rawi-surface-2)' }}
-            role="tablist"
-            aria-label="تصفية المكتبة"
-          >
-            {(
-              [
-                { id: 'all', label: 'الكل' },
-                { id: 'books', label: 'كتب' },
-                { id: 'audio', label: 'صوتيات' },
-                { id: 'completed', label: 'مكتمل' },
-              ] as const
-            ).map((tab) => {
-              const active = filter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setFilter(tab.id)}
-                  className="min-h-[34px] whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-colors"
-                  style={{
-                    backgroundColor: active ? 'var(--rawi-surface)' : 'transparent',
-                    color: active ? 'var(--rawi-text)' : 'var(--rawi-text-muted)',
-                  }}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+          {showFilterStrip && (
+            <div
+              className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+              role="tablist"
+              aria-label="تصفية المكتبة"
+            >
+              {(
+                [
+                  { id: 'all', label: 'الكل' },
+                  { id: 'books', label: 'كتب' },
+                  { id: 'audio', label: 'صوتيات' },
+                  { id: 'completed', label: 'مكتمل' },
+                ] as const
+              ).map((tab) => {
+                const active = filter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setFilter(tab.id)}
+                    className="min-h-[34px] shrink-0 whitespace-nowrap rounded-full px-3.5 text-xs font-semibold transition-colors"
+                    style={{
+                      backgroundColor: active
+                        ? 'var(--rawi-accent-tint)'
+                        : 'transparent',
+                      color: active ? 'var(--rawi-primary)' : 'var(--rawi-text-muted)',
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
 
-        {/* Books List / Desktop 2-Column Airy Grid */}
+        {/* Zone 3: Calm Hairline-Separated Library List */}
         <section aria-label="قائمة الكتب">
+          <div className="mb-2 flex items-center justify-between px-1">
+            <h2
+              className="text-xs font-semibold tabular-nums"
+              style={{ color: 'var(--rawi-text-soft)' }}
+            >
+              كل الكتب ({filteredBooks.length})
+            </h2>
+          </div>
+
           {filteredBooks.length === 0 ? (
-            <div className="py-14 text-center">
-              <p className="text-base font-semibold" style={{ color: 'var(--rawi-text)' }}>
+            <div className="py-12 text-center">
+              <p className="text-sm font-semibold" style={{ color: 'var(--rawi-text)' }}>
                 {books.length === 0 ? 'مكتبتك فارغة حالياً' : 'لا توجد نتائج مطابقة'}
               </p>
-              <p className="mt-1 text-sm" style={{ color: 'var(--rawi-text-muted)' }}>
+              <p className="mt-1 text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
                 {books.length === 0
-                  ? 'أضف ملف نص أو كتاب EPUB أو PDF أو الصق نصاً مباشراً للبدء.'
-                  : 'جرّب تعديل كلمة البحث أو اختيار تبويب آخر.'}
+                  ? 'اضغط إضافة لاستيراد كتاب أو لصق نص مباشر.'
+                  : 'جرّب تعديل كلمة البحث أو اختيار تصفية أخرى.'}
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            <div
+              className="divide-y rounded-3xl px-2"
+              style={{
+                backgroundColor: 'var(--rawi-surface)',
+                borderColor: 'var(--rawi-border)',
+              }}
+            >
               {filteredBooks.map((book) => {
                 const prog = progressMap.get(book.id);
                 const pct = prog?.percentComplete ?? 0;
+                const complete = isBookComplete(prog);
                 const isMenuOpen = menuBookId === book.id;
                 const isConfirmingDel = confirmDeleteId === book.id;
 
                 return (
                   <div
                     key={book.id}
-                    className="relative flex min-h-[76px] flex-col justify-center rounded-2xl transition-colors"
-                    style={{
-                      backgroundColor: 'var(--rawi-surface)',
-                      borderBottom: '1px solid var(--rawi-border)',
-                    }}
+                    className="py-1"
+                    style={{ borderColor: 'var(--rawi-border)' }}
                   >
-                    <div className="flex items-center gap-3.5 px-3.5 py-3">
+                    <div className="flex min-h-[64px] items-center gap-3 px-2 py-2">
                       <button
                         type="button"
                         onClick={() =>
@@ -526,25 +516,25 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                             ? onOpenListening(book)
                             : onOpenReader(book)
                         }
-                        className="flex min-w-0 flex-1 items-center gap-3.5 text-right focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rawi-primary)] rounded-xl"
+                        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-right focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rawi-primary)]"
                       >
                         <div
-                          className="flex h-12 w-9 shrink-0 items-center justify-center rounded-lg text-white"
+                          className="flex h-11 w-8 shrink-0 items-center justify-center rounded-lg text-white"
                           style={{ backgroundColor: book.coverTint }}
                           aria-hidden="true"
                         >
                           {book.kind === 'audio' ? (
-                            <FileAudio size={18} />
+                            <FileAudio size={16} />
                           ) : (
-                            <FileText size={18} />
+                            <FileText size={16} />
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <h2 className="truncate text-sm font-bold leading-snug">
+                          <p className="truncate text-sm font-bold leading-snug">
                             {book.title}
-                          </h2>
+                          </p>
                           <p
-                            className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs"
+                            className="mt-0.5 flex items-center gap-1.5 truncate text-xs"
                             style={{ color: 'var(--rawi-text-muted)' }}
                           >
                             <span className="truncate max-w-[140px]">{book.author}</span>
@@ -556,19 +546,17 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                             <span className="tabular-nums">
                               {book.kind === 'audio' && book.audioDurationSec
                                 ? formatTimeSec(book.audioDurationSec)
-                                : formatChapterCount(book.chapterCount)}
+                                : complete
+                                ? 'مكتمل'
+                                : `${pct}%`}
                             </span>
-                            <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">{pct}%</span>
                           </p>
                         </div>
                       </button>
 
                       <button
                         type="button"
-                        onClick={() =>
-                          setMenuBookId(isMenuOpen ? null : book.id)
-                        }
+                        onClick={() => setMenuBookId(isMenuOpen ? null : book.id)}
                         aria-label={`خيارات الكتاب: ${book.title}`}
                         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--rawi-surface-2)]"
                         style={{ color: 'var(--rawi-text-muted)' }}
@@ -579,17 +567,15 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
                     {isMenuOpen && (
                       <div
-                        className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
-                        style={{
-                          borderTop: '1px solid var(--rawi-border)',
-                          backgroundColor: 'var(--rawi-surface-2)',
-                          borderBottomLeftRadius: '1rem',
-                          borderBottomRightRadius: '1rem',
-                        }}
+                        className="mx-2 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2"
+                        style={{ backgroundColor: 'var(--rawi-surface-2)' }}
                       >
                         {isConfirmingDel ? (
                           <div className="flex w-full items-center justify-between gap-2">
-                            <span className="text-xs font-semibold" style={{ color: 'var(--rawi-danger)' }}>
+                            <span
+                              className="text-xs font-semibold"
+                              style={{ color: 'var(--rawi-danger)' }}
+                            >
                               حذف الكتاب نهائياً من الجهاز؟
                             </span>
                             <div className="flex items-center gap-2">
@@ -610,7 +596,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                                 className="min-h-[34px] rounded-xl px-3 text-xs font-semibold text-white"
                                 style={{ backgroundColor: '#b91c1c' }}
                               >
-                                تأكيد الحذف
+                                تأكيد
                               </button>
                             </div>
                           </div>
@@ -619,7 +605,12 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleOpenEdit(book)}
+                                onClick={() => {
+                                  setMenuBookId(null);
+                                  setEditingBook(book);
+                                  setEditTitle(book.title);
+                                  setEditAuthor(book.author);
+                                }}
                                 className="flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
                                 style={{
                                   backgroundColor: 'var(--rawi-surface)',
@@ -627,7 +618,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                                 }}
                               >
                                 <Pencil size={14} />
-                                <span>تعديل العنوان</span>
+                                <span>تعديل</span>
                               </button>
                               <button
                                 type="button"
@@ -675,10 +666,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         onClose={() => onSetAddSheetOpen(false)}
         title="إضافة إلى مكتبتك"
       >
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col divide-y" style={{ borderColor: 'var(--rawi-border)' }}>
           {importError && (
             <div
-              className="rounded-2xl px-4 py-3 text-sm"
+              className="mb-3 rounded-2xl px-4 py-3 text-sm"
               style={{
                 backgroundColor: 'var(--rawi-danger-bg)',
                 color: 'var(--rawi-danger)',
@@ -695,8 +686,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               setImportError(null);
               bookInputRef.current?.click();
             }}
-            className="flex min-h-[68px] w-full items-center gap-4 rounded-2xl px-4 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)]"
-            style={{ border: '1px solid var(--rawi-border)' }}
+            className="flex min-h-[68px] w-full items-center gap-4 px-2 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)] rounded-2xl"
           >
             <div
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
@@ -715,7 +705,6 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 <span dir="ltr" translate="no" className="font-mono-ltr">
                   TXT · MD · EPUB · PDF
                 </span>
-                {' — معالجة محلية بالكامل'}
               </p>
             </div>
           </button>
@@ -727,8 +716,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               setImportError(null);
               setPasteSheetOpen(true);
             }}
-            className="flex min-h-[68px] w-full items-center gap-4 rounded-2xl px-4 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)]"
-            style={{ border: '1px solid var(--rawi-border)' }}
+            className="flex min-h-[68px] w-full items-center gap-4 px-2 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)] rounded-2xl"
+            style={{ borderColor: 'var(--rawi-border)' }}
           >
             <div
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
@@ -742,7 +731,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold">لصق نص مباشر</p>
               <p className="mt-0.5 text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
-                الصق مقالاً أو فصلاً أو مسودة ليُقسّم تلقائياً إلى فقرات
+                مقال أو فصل أو مسودة تُقسّم تلقائياً
               </p>
             </div>
           </button>
@@ -754,8 +743,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               setImportError(null);
               setAudioSheetOpen(true);
             }}
-            className="flex min-h-[68px] w-full items-center gap-4 rounded-2xl px-4 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)]"
-            style={{ border: '1px solid var(--rawi-border)' }}
+            className="flex min-h-[68px] w-full items-center gap-4 px-2 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)] rounded-2xl"
+            style={{ borderColor: 'var(--rawi-border)' }}
           >
             <div
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
@@ -770,11 +759,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               <p className="text-sm font-bold">كتاب صوتي مع نص متزامن</p>
               <p className="mt-0.5 text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
                 <span dir="ltr" translate="no" className="font-mono-ltr">
-                  MP3 · M4A · WAV · OGG
-                </span>
-                {' + ملف اختياري '}
-                <span dir="ltr" translate="no" className="font-mono-ltr">
-                  SRT / VTT / LRC
+                  MP3 · M4A · WAV · SRT · VTT · LRC
                 </span>
               </p>
             </div>
@@ -782,7 +767,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         </div>
       </BottomSheet>
 
-      {/* Direct Paste Text Sheet */}
+      {/* Paste Text Sheet */}
       <BottomSheet
         open={pasteSheetOpen}
         onClose={() => {
@@ -805,8 +790,12 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           )}
 
           <div>
-            <label htmlFor="rawi-paste-title" className="mb-1 block text-xs font-semibold" style={{ color: 'var(--rawi-text-muted)' }}>
-              عنوان الكتاب أو المقال
+            <label
+              htmlFor="rawi-paste-title"
+              className="mb-1 block text-xs font-semibold"
+              style={{ color: 'var(--rawi-text-muted)' }}
+            >
+              العنوان
             </label>
             <input
               id="rawi-paste-title"
@@ -823,7 +812,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           </div>
 
           <div>
-            <label htmlFor="rawi-paste-author" className="mb-1 block text-xs font-semibold" style={{ color: 'var(--rawi-text-muted)' }}>
+            <label
+              htmlFor="rawi-paste-author"
+              className="mb-1 block text-xs font-semibold"
+              style={{ color: 'var(--rawi-text-muted)' }}
+            >
               الكاتب (اختياري)
             </label>
             <input
@@ -841,7 +834,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           </div>
 
           <div>
-            <label htmlFor="rawi-paste-body" className="mb-1 block text-xs font-semibold" style={{ color: 'var(--rawi-text-muted)' }}>
+            <label
+              htmlFor="rawi-paste-body"
+              className="mb-1 block text-xs font-semibold"
+              style={{ color: 'var(--rawi-text-muted)' }}
+            >
               النص
             </label>
             <textarea
@@ -849,7 +846,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               rows={7}
               value={pasteContent}
               onChange={(e) => setPasteContent(e.target.value)}
-              placeholder="الصق النص هنا (يتم تقسيم الفصول تلقائياً عند العناوين مثل: الفصل الأول أو ***)."
+              placeholder="الصق النص هنا..."
               className="w-full rounded-xl p-3.5 text-sm leading-relaxed outline-none focus:ring-2 focus:ring-[var(--rawi-brand)]"
               style={{
                 backgroundColor: 'var(--rawi-surface-2)',
@@ -862,7 +859,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             type="button"
             disabled={importing}
             onClick={handleSavePastedText}
-            className="min-h-[46px] w-full rounded-2xl text-sm font-semibold transition-opacity hover:opacity-92 disabled:opacity-60"
+            className="min-h-[46px] w-full rounded-2xl text-sm font-semibold disabled:opacity-60"
             style={{
               backgroundColor: 'var(--rawi-primary)',
               color: 'var(--rawi-on-primary)',
@@ -911,13 +908,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             type="button"
             onClick={() => audioInputRef.current?.click()}
             className="flex min-h-[56px] items-center justify-between rounded-2xl px-4 py-3 text-right"
-            style={{
-              backgroundColor: 'var(--rawi-surface-2)',
-              color: 'var(--rawi-text)',
-            }}
+            style={{ backgroundColor: 'var(--rawi-surface-2)' }}
           >
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold">
+              <p className="truncate text-sm font-semibold">
                 {audioFile ? audioFile.name : 'اختر ملف الصوت'}
               </p>
               <p className="text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
@@ -931,13 +925,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             type="button"
             onClick={() => subtitleInputRef.current?.click()}
             className="flex min-h-[52px] items-center justify-between rounded-2xl px-4 py-3 text-right"
-            style={{
-              backgroundColor: 'var(--rawi-surface-2)',
-              color: 'var(--rawi-text)',
-            }}
+            style={{ backgroundColor: 'var(--rawi-surface-2)' }}
           >
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold">
+              <p className="truncate text-sm font-semibold">
                 {subtitleFile ? subtitleFile.name : 'ملف نص متزامن (اختياري)'}
               </p>
               <p className="text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
@@ -950,7 +941,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           </button>
 
           <div>
-            <label htmlFor="rawi-audio-title" className="mb-1 block text-xs font-semibold" style={{ color: 'var(--rawi-text-muted)' }}>
+            <label
+              htmlFor="rawi-audio-title"
+              className="mb-1 block text-xs font-semibold"
+              style={{ color: 'var(--rawi-text-muted)' }}
+            >
               عنوان الكتاب الصوتي
             </label>
             <input
@@ -968,7 +963,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           </div>
 
           <div>
-            <label htmlFor="rawi-audio-author" className="mb-1 block text-xs font-semibold" style={{ color: 'var(--rawi-text-muted)' }}>
+            <label
+              htmlFor="rawi-audio-author"
+              className="mb-1 block text-xs font-semibold"
+              style={{ color: 'var(--rawi-text-muted)' }}
+            >
               الكاتب أو القارئ (اختياري)
             </label>
             <input
@@ -989,7 +988,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             type="button"
             disabled={importing}
             onClick={handleSaveAudioBook}
-            className="min-h-[46px] w-full rounded-2xl text-sm font-semibold transition-opacity hover:opacity-92 disabled:opacity-60"
+            className="min-h-[46px] w-full rounded-2xl text-sm font-semibold disabled:opacity-60"
             style={{
               backgroundColor: 'var(--rawi-primary)',
               color: 'var(--rawi-on-primary)',
@@ -1008,7 +1007,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
       >
         <div className="flex flex-col gap-3.5">
           <div>
-            <label htmlFor="rawi-edit-title" className="mb-1 block text-xs font-semibold" style={{ color: 'var(--rawi-text-muted)' }}>
+            <label
+              htmlFor="rawi-edit-title"
+              className="mb-1 block text-xs font-semibold"
+              style={{ color: 'var(--rawi-text-muted)' }}
+            >
               العنوان
             </label>
             <input
@@ -1024,7 +1027,11 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
             />
           </div>
           <div>
-            <label htmlFor="rawi-edit-author" className="mb-1 block text-xs font-semibold" style={{ color: 'var(--rawi-text-muted)' }}>
+            <label
+              htmlFor="rawi-edit-author"
+              className="mb-1 block text-xs font-semibold"
+              style={{ color: 'var(--rawi-text-muted)' }}
+            >
               الكاتب
             </label>
             <input

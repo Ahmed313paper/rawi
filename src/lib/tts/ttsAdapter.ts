@@ -12,9 +12,12 @@
  * when running inside Capacitor native shell — zero UI component changes required.
  */
 
+import { cleanVoiceDisplayName, isArabicChunk, MISSING_ARABIC_VOICE_NOTICE } from '../text/direction';
+
 export interface TtsVoiceInfo {
   id: string;
   name: string;
+  displayName: string;
   lang: string;
   localService: boolean | null;
   isDefault: boolean;
@@ -26,13 +29,15 @@ export interface TtsSpeakRequest {
   voiceName?: string;
   rate: number;
   pitch: number;
+  /** Monotonic request token so canceled utterances never emit stale onEnd events */
+  token?: number;
 }
 
 export interface TtsAdapterEvents {
-  onStart?: () => void;
-  onRange?: (charStart: number, charEnd: number) => void;
-  onEnd?: () => void;
-  onError?: (message: string) => void;
+  onStart?: (token?: number) => void;
+  onRange?: (charStart: number, charEnd: number, token?: number) => void;
+  onEnd?: (token?: number) => void;
+  onError?: (message: string, token?: number) => void;
   onVoicesChanged?: (voices: TtsVoiceInfo[]) => void;
 }
 
@@ -59,11 +64,26 @@ function sortVoicesArabicFirst(voices: TtsVoiceInfo[]): TtsVoiceInfo[] {
     const ra = rank(a);
     const rb = rank(b);
     if (ra !== rb) return ra - rb;
-    if (a.localService !== b.localService) {
-      return a.localService ? -1 : 1;
-    }
-    return a.name.localeCompare(b.name);
+    return a.displayName.localeCompare(b.displayName);
   });
+}
+
+export function groupVoicesByLanguage(voices: TtsVoiceInfo[]): {
+  arabic: TtsVoiceInfo[];
+  english: TtsVoiceInfo[];
+  other: TtsVoiceInfo[];
+} {
+  const arabic: TtsVoiceInfo[] = [];
+  const english: TtsVoiceInfo[] = [];
+  const other: TtsVoiceInfo[] = [];
+
+  for (const v of voices) {
+    const lang = v.lang.toLowerCase();
+    if (lang.startsWith('ar')) arabic.push(v);
+    else if (lang.startsWith('en')) english.push(v);
+    else other.push(v);
+  }
+  return { arabic, english, other };
 }
 
 export class WebSpeechTtsAdapter implements TtsAdapter {
@@ -92,7 +112,6 @@ export class WebSpeechTtsAdapter implements TtsAdapter {
   }
 
   supportsNativeSettings(): boolean {
-    // Web browsers cannot open OS-level TTS engine settings; Android plugin will return true.
     return false;
   }
 
@@ -107,6 +126,7 @@ export class WebSpeechTtsAdapter implements TtsAdapter {
       const mapped: TtsVoiceInfo[] = raw.map((v) => ({
         id: v.voiceURI || v.name,
         name: v.name,
+        displayName: cleanVoiceDisplayName(v.name) || v.name,
         lang: v.lang || '',
         localService: typeof v.localService === 'boolean' ? v.localService : null,
         isDefault: Boolean(v.default),
@@ -122,7 +142,6 @@ export class WebSpeechTtsAdapter implements TtsAdapter {
     const immediate = this.readSyncVoices();
     if (immediate.length > 0) return immediate;
 
-    // Some browsers populate voices asynchronously after the first getVoices() call
     return new Promise((resolve) => {
       let settled = false;
       const finish = () => {
@@ -142,37 +161,54 @@ export class WebSpeechTtsAdapter implements TtsAdapter {
     });
   }
 
-  private selectVoice(voiceName?: string, preferredLang?: string): SpeechSynthesisVoice | null {
-    if (!this.isSupported()) return null;
+  /**
+   * Smart strict per-language voice routing:
+   * - If user explicitly picked a voice name, use it (unless it's Arabic text and
+   *   we're in smart auto mode, where Arabic strictly requires an ar-* voice).
+   * - In smart auto mode, NEVER pass Arabic text silently to an English-only voice.
+   */
+  private selectVoiceStrict(
+    voiceName: string | undefined,
+    preferredLang: 'ar' | 'en',
+  ): { voice: SpeechSynthesisVoice | null; missingRequestedLang: boolean } {
+    if (!this.isSupported()) {
+      return { voice: null, missingRequestedLang: true };
+    }
     const raw = window.speechSynthesis.getVoices() || [];
-    if (raw.length === 0) return null;
+    if (raw.length === 0) {
+      return { voice: null, missingRequestedLang: true };
+    }
 
     if (voiceName) {
       const exact = raw.find((v) => v.name === voiceName || v.voiceURI === voiceName);
-      if (exact) return exact;
+      if (exact) {
+        return { voice: exact, missingRequestedLang: false };
+      }
     }
 
-    const langPrefix = (preferredLang || 'ar').toLowerCase().slice(0, 2);
-    const matching = raw.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
+    const matching = raw.filter((v) => v.lang.toLowerCase().startsWith(preferredLang));
     if (matching.length > 0) {
-      const localMatch = matching.find((v) => v.localService);
-      return localMatch || matching[0];
+      // Prefer explicit dialect or standard Arabic voice; avoid blindly trusting Android localService
+      const preferred =
+        preferredLang === 'ar'
+          ? matching.find((v) => /ar-sa|ar-eg|ar-ae/i.test(v.lang)) || matching[0]
+          : matching.find((v) => /en-us|en-gb/i.test(v.lang)) || matching[0];
+      return { voice: preferred, missingRequestedLang: false };
     }
 
-    const arFallback = raw.find((v) => v.lang.toLowerCase().startsWith('ar'));
-    if (arFallback) return arFallback;
-
-    return raw.find((v) => v.default) || raw[0];
+    // Strict guard: do NOT substitute an English voice for Arabic text in auto mode
+    return { voice: null, missingRequestedLang: true };
   }
 
   speak(req: TtsSpeakRequest): void {
     if (!this.isSupported()) {
-      this.events.onError?.('هذا المتصفح لا يدعم محرّك القراءة الصوتية المدمج.');
+      this.events.onError?.('هذا المتصفح لا يدعم محرّك القراءة الصوتية المدمج.', req.token);
       return;
     }
 
     this.runToken += 1;
-    const token = this.runToken;
+    const localToken = this.runToken;
+    const callerToken = req.token;
 
     try {
       window.speechSynthesis.cancel();
@@ -180,65 +216,85 @@ export class WebSpeechTtsAdapter implements TtsAdapter {
       // ignore cancel errors
     }
 
+    const chunkIsArabic = req.lang ? req.lang.toLowerCase().startsWith('ar') : isArabicChunk(req.text);
+    const targetLang: 'ar' | 'en' = chunkIsArabic ? 'ar' : 'en';
+    const { voice: chosenVoice, missingRequestedLang } = this.selectVoiceStrict(
+      req.voiceName,
+      targetLang,
+    );
+
+    if (missingRequestedLang && !req.voiceName) {
+      if (targetLang === 'ar') {
+        this.events.onError?.(MISSING_ARABIC_VOICE_NOTICE, callerToken);
+      } else {
+        this.events.onError?.(
+          'لم يعثر المتصفّح على صوت إنجليزي مثبّت لهذا المقطع.',
+          callerToken,
+        );
+      }
+      return;
+    }
+
     const utterance = new SpeechSynthesisUtterance(req.text);
-    const chosenVoice = this.selectVoice(req.voiceName, req.lang);
     if (chosenVoice) {
       utterance.voice = chosenVoice;
-      utterance.lang = chosenVoice.lang || req.lang || 'ar';
+      utterance.lang = chosenVoice.lang || (targetLang === 'ar' ? 'ar-SA' : 'en-US');
     } else {
-      utterance.lang = req.lang || 'ar';
+      utterance.lang = targetLang === 'ar' ? 'ar-SA' : 'en-US';
     }
 
     utterance.rate = Math.max(0.6, Math.min(2.0, req.rate || 1.0));
     utterance.pitch = Math.max(0.75, Math.min(1.3, req.pitch || 1.0));
 
-    let ended = false;
+    let finished = false;
 
     utterance.onstart = () => {
-      if (token !== this.runToken) return;
-      this.events.onStart?.();
+      if (localToken !== this.runToken) return;
+      this.events.onStart?.(callerToken);
     };
 
     utterance.onboundary = (event: SpeechSynthesisEvent) => {
-      if (token !== this.runToken) return;
+      if (localToken !== this.runToken) return;
       if (typeof event.charIndex === 'number') {
         const len =
           typeof event.charLength === 'number' && event.charLength > 0
             ? event.charLength
             : 0;
-        this.events.onRange?.(event.charIndex, event.charIndex + len);
+        this.events.onRange?.(event.charIndex, event.charIndex + len, callerToken);
       }
     };
 
     utterance.onend = () => {
-      if (token !== this.runToken || ended) return;
-      ended = true;
+      if (localToken !== this.runToken || finished) return;
+      finished = true;
       this.currentUtterance = null;
-      this.events.onEnd?.();
+      this.events.onEnd?.(callerToken);
     };
 
     utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
-      if (token !== this.runToken || ended) return;
-      ended = true;
+      if (localToken !== this.runToken || finished) return;
+      finished = true;
       this.currentUtterance = null;
-      // Ignore intentional cancellations
       if (event.error === 'canceled' || event.error === 'interrupted') {
         return;
       }
-      this.events.onError?.('تعذّر تشغيل الصوت عبر المتصفح الحالي. تم التبديل للعرض المتزامن الهادئ.');
+      this.events.onError?.(
+        'تعذّر نطق هذا المقطع عبر محرّك الصوت في المتصفح. تحقّق من تثبيت صوت اللغة في جهازك.',
+        callerToken,
+      );
     };
 
     this.currentUtterance = utterance;
 
-    // Slight defer avoids Chromium dropping utterances right after cancel()
+    // Slight defer prevents Chromium from dropping utterances right after cancel()
     window.setTimeout(() => {
-      if (token !== this.runToken) return;
+      if (localToken !== this.runToken) return;
       try {
         window.speechSynthesis.speak(utterance);
       } catch {
-        this.events.onError?.('تعذّر بدء النطق عبر المتصفح.');
+        this.events.onError?.('تعذّر بدء النطق عبر المتصفح.', callerToken);
       }
-    }, 24);
+    }, 32);
   }
 
   stop(): void {

@@ -8,9 +8,9 @@ import type {
   SpeechChunk,
 } from '../../types/rawi';
 import { db, saveProgress } from '../db/database';
+import { isArabicChunk } from '../text/direction';
 import {
   chunkChapterParagraphs,
-  estimateChunkDurationMs,
   mapSpokenRangeToVerbatim,
 } from './speechChunker';
 import {
@@ -50,9 +50,9 @@ export class PlaybackController {
   private settings: AppSettings | null = null;
 
   private pauseTimeoutId: number | null = null;
-  private fallbackTimerId: number | null = null;
   private sleepIntervalId: number | null = null;
-  private sawBoundaryThisSession = false;
+  /** Monotonic token guarding against stale onEnd/onError after rate change or seek */
+  private utteranceGen = 0;
 
   private audioEl: HTMLAudioElement | null = null;
   private audioObjectUrl: string | null = null;
@@ -61,14 +61,14 @@ export class PlaybackController {
   constructor(adapter?: TtsAdapter) {
     this.adapter = adapter || createDefaultTtsAdapter();
     this.adapter.setEvents({
-      onStart: () => {
+      onStart: (token) => {
+        if (token !== undefined && token !== this.utteranceGen) return;
         if (this.snapshot.status === 'loading') {
           this.update({ status: 'playing', errorMessage: null });
         }
       },
-      onRange: (start, end) => {
-        this.sawBoundaryThisSession = true;
-        this.clearFallbackTimer();
+      onRange: (start, end, token) => {
+        if (token !== undefined && token !== this.utteranceGen) return;
         const chunk = this.getCurrentChunk();
         if (!chunk) return;
         const verbatimRange = mapSpokenRangeToVerbatim(chunk, start, end);
@@ -77,18 +77,20 @@ export class PlaybackController {
           supportsWordBoundary: true,
         });
       },
-      onEnd: () => {
-        this.clearFallbackTimer();
+      onEnd: (token) => {
+        if (token !== undefined && token !== this.utteranceGen) return;
         if (this.snapshot.status !== 'playing') return;
         this.scheduleNextChunkAfterPause();
       },
-      onError: (message) => {
-        this.clearFallbackTimer();
-        // If browser speech synthesis fails or has no voice, fall back cleanly to timed visual teleprompter
-        if (this.snapshot.status === 'playing' || this.snapshot.status === 'loading') {
-          this.update({ errorMessage: message, status: 'playing' });
-          this.startTimedFallbackProgression();
-        }
+      onError: (message, token) => {
+        if (token !== undefined && token !== this.utteranceGen) return;
+        // Stop cleanly and surface honest error — never silently skip muted sentences!
+        this.clearTimers();
+        this.update({
+          status: 'error',
+          wordRange: null,
+          errorMessage: message,
+        });
       },
     });
   }
@@ -192,7 +194,6 @@ export class PlaybackController {
       this.stop();
       this.disposeAudio();
       this.chunksByChapter.clear();
-      this.sawBoundaryThisSession = false;
     }
 
     const mode: 'tts' | 'audio' = book.kind === 'audio' ? 'audio' : 'tts';
@@ -212,7 +213,7 @@ export class PlaybackController {
       ),
     );
 
-    let audioTimeSec = initial?.audioTimeSec ?? (isSameBook ? this.snapshot.audioTimeSec : 0);
+    const audioTimeSec = initial?.audioTimeSec ?? (isSameBook ? this.snapshot.audioTimeSec : 0);
     let audioDurationSec = book.audioDurationSec || 0;
 
     if (mode === 'audio' && !this.audioEl) {
@@ -287,7 +288,7 @@ export class PlaybackController {
 
     audio.addEventListener('ended', () => {
       this.update({ status: 'paused', audioTimeSec: audio.duration || this.snapshot.audioTimeSec });
-      this.persistProgress();
+      this.persistProgress(100);
     });
 
     audio.addEventListener('error', () => {
@@ -338,7 +339,6 @@ export class PlaybackController {
       return;
     }
 
-    // TTS Mode
     const chunk = this.getCurrentChunk();
     if (!chunk) {
       this.update({ status: 'idle', wordRange: null });
@@ -352,8 +352,9 @@ export class PlaybackController {
 
   private speakCurrentChunk(chunk: SpeechChunk): void {
     if (!this.book || !this.settings) return;
-    const isArabic = /[\u0600-\u06FF]/.test(chunk.spokenText);
-    const preferredLang = isArabic ? 'ar' : 'en';
+    this.utteranceGen += 1;
+    const token = this.utteranceGen;
+    const preferredLang: 'ar' | 'en' = isArabicChunk(chunk.spokenText) ? 'ar' : 'en';
 
     this.adapter.speak({
       text: chunk.spokenText,
@@ -361,58 +362,18 @@ export class PlaybackController {
       voiceName: this.settings.ttsVoiceName || undefined,
       rate: this.snapshot.rate,
       pitch: this.snapshot.pitch,
+      token,
     });
-
-    // If voice hasn't emitted onboundary yet, prepare smooth fallback highlight sweep
-    this.clearFallbackTimer();
-    const estMs = estimateChunkDurationMs(chunk.spokenText, this.snapshot.rate);
-    const hasNoVoices = this.adapter.isSupported()
-      ? window.speechSynthesis.getVoices().length === 0
-      : true;
-
-    if (hasNoVoices || !this.adapter.isSupported()) {
-      this.startTimedFallbackProgression(estMs);
-    }
-  }
-
-  private startTimedFallbackProgression(overrideMs?: number): void {
-    this.clearFallbackTimer();
-    const chunk = this.getCurrentChunk();
-    if (!chunk || this.snapshot.status !== 'playing') return;
-
-    const totalMs = overrideMs ?? estimateChunkDurationMs(chunk.spokenText, this.snapshot.rate);
-    const startedAt = Date.now();
-
-    const step = () => {
-      if (this.snapshot.status !== 'playing' || this.sawBoundaryThisSession) return;
-      const elapsed = Date.now() - startedAt;
-      if (elapsed >= totalMs) {
-        this.clearFallbackTimer();
-        this.scheduleNextChunkAfterPause();
-        return;
-      }
-      // Smoothly move highlight across words without drifting
-      const ratio = elapsed / totalMs;
-      const approxChar = Math.floor(ratio * chunk.text.length);
-      let wordStart = approxChar;
-      while (wordStart > 0 && !/\s/.test(chunk.text[wordStart - 1])) wordStart -= 1;
-      let wordEnd = approxChar;
-      while (wordEnd < chunk.text.length && !/\s/.test(chunk.text[wordEnd])) wordEnd += 1;
-      if (wordEnd > wordStart) {
-        this.update({ wordRange: { start: wordStart, end: wordEnd } });
-      }
-    };
-
-    this.fallbackTimerId = window.setInterval(step, 140);
   }
 
   private scheduleNextChunkAfterPause(): void {
     const chunk = this.getCurrentChunk();
     const chunks = this.getChunksForChapter(this.snapshot.chapterIndex);
     const nextIdx = this.snapshot.chunkIndex + 1;
+    const expectedGen = this.utteranceGen;
 
     const advance = () => {
-      if (this.snapshot.status !== 'playing') return;
+      if (this.snapshot.status !== 'playing' || expectedGen !== this.utteranceGen) return;
 
       if (nextIdx < chunks.length) {
         this.update({ chunkIndex: nextIdx, wordRange: null });
@@ -439,7 +400,7 @@ export class PlaybackController {
           this.pause();
         }
       } else {
-        // Reached end of book
+        // Reached the true end of the final chapter & final chunk
         this.update({ status: 'paused', wordRange: null });
         this.persistProgress(100);
       }
@@ -455,6 +416,7 @@ export class PlaybackController {
   }
 
   pause(): void {
+    this.utteranceGen += 1;
     this.clearTimers();
     if (this.snapshot.mode === 'audio') {
       this.audioEl?.pause();
@@ -474,6 +436,7 @@ export class PlaybackController {
   }
 
   stop(): void {
+    this.utteranceGen += 1;
     this.clearTimers();
     this.adapter.stop();
     if (this.audioEl) {
@@ -488,6 +451,7 @@ export class PlaybackController {
     const safeIdx = Math.max(0, Math.min(chunkIndex, Math.max(0, chunks.length - 1)));
     const wasPlaying = this.snapshot.status === 'playing';
 
+    this.utteranceGen += 1;
     this.clearTimers();
     this.adapter.stop();
     this.update({
@@ -556,9 +520,15 @@ export class PlaybackController {
     if (this.settings) this.settings = { ...this.settings, ttsRate: safe };
     if (this.audioEl) this.audioEl.playbackRate = safe;
     const wasPlaying = this.snapshot.status === 'playing' && this.snapshot.mode === 'tts';
-    this.update({ rate: safe });
+    this.utteranceGen += 1;
+    this.clearTimers();
+    this.adapter.stop();
+    this.update({ rate: safe, wordRange: null });
     if (wasPlaying) {
-      this.play();
+      const chunk = this.getCurrentChunk();
+      if (chunk) {
+        this.speakCurrentChunk(chunk);
+      }
     }
   }
 
@@ -607,19 +577,28 @@ export class PlaybackController {
     }, 1000);
   }
 
+  /**
+   * Computes honest completion percentage: never hits 100% until final chapter
+   * AND final chunk/end are actually reached.
+   */
   computePercentComplete(): number {
     if (!this.book) return 0;
     if (this.snapshot.mode === 'audio') {
       const dur = this.snapshot.audioDurationSec;
       if (!dur || dur <= 0) return 0;
-      return Math.min(100, Math.round((this.snapshot.audioTimeSec / dur) * 100));
+      return Math.min(99, Math.round((this.snapshot.audioTimeSec / dur) * 100));
     }
     const totalCh = Math.max(1, this.chapters.length);
     const chunks = this.getChunksForChapter(this.snapshot.chapterIndex);
-    const chFrac =
-      chunks.length > 0 ? (this.snapshot.chunkIndex + 1) / chunks.length : 1;
+    const totalChunks = Math.max(1, chunks.length);
+    const isFinalChapter = this.snapshot.chapterIndex >= totalCh - 1;
+    const isFinalChunk = this.snapshot.chunkIndex >= totalChunks - 1;
+    if (isFinalChapter && isFinalChunk) {
+      return 99;
+    }
+    const chFrac = this.snapshot.chunkIndex / totalChunks;
     const raw = ((this.snapshot.chapterIndex + chFrac) / totalCh) * 100;
-    return Math.max(0, Math.min(100, Math.round(raw)));
+    return Math.max(0, Math.min(99, Math.round(raw)));
   }
 
   persistProgress(overridePercent?: number): void {
@@ -636,19 +615,11 @@ export class PlaybackController {
     });
   }
 
-  private clearFallbackTimer(): void {
-    if (this.fallbackTimerId !== null) {
-      window.clearInterval(this.fallbackTimerId);
-      this.fallbackTimerId = null;
-    }
-  }
-
   private clearTimers(): void {
     if (this.pauseTimeoutId !== null) {
       window.clearTimeout(this.pauseTimeoutId);
       this.pauseTimeoutId = null;
     }
-    this.clearFallbackTimer();
   }
 
   private disposeAudio(): void {
@@ -665,12 +636,16 @@ export class PlaybackController {
 
   previewVoice(sampleText: string, voiceName: string, rate: number, pitch: number): void {
     this.pause();
+    this.utteranceGen += 1;
+    const token = this.utteranceGen;
+    const lang: 'ar' | 'en' = isArabicChunk(sampleText) ? 'ar' : 'en';
     this.adapter.speak({
       text: sampleText,
-      lang: 'ar',
+      lang,
       voiceName: voiceName || undefined,
       rate,
       pitch,
+      token,
     });
   }
 

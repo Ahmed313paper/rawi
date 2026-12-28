@@ -5,6 +5,10 @@ interface SplashOverlayProps {
   onDone: () => void;
 }
 
+/**
+ * Calm, crisp 1500ms choreographed launch screen on #7BC9C9.
+ * Uses dark #0B1B1B / #0F2E2E ink for all text captions — never white on turquoise.
+ */
 export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
   const [exiting, setExiting] = useState(false);
 
@@ -13,8 +17,8 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    const exitAt = reduced ? 900 : 1220;
-    const doneAt = reduced ? 1050 : 1520;
+    const exitAt = reduced ? 400 : 1240;
+    const doneAt = reduced ? 560 : 1500;
 
     const t1 = window.setTimeout(() => setExiting(true), exitAt);
     const t2 = window.setTimeout(() => onDone(), doneAt);
@@ -40,41 +44,41 @@ export const SplashOverlay: React.FC<SplashOverlayProps> = ({ onDone }) => {
     >
       <div className="h-6" />
 
-      <div className="rawi-splash-card flex flex-col items-center text-center">
+      <div className="flex flex-col items-center text-center">
         <div
-          className="rounded-[28px] p-2 shadow-sm"
+          className="rounded-[30px] p-2.5"
           style={{ backgroundColor: 'rgba(11, 27, 27, 0.08)' }}
         >
-          <RawiLogo size={88} variant="badge" />
+          <RawiLogo size={96} variant="intro" withBackdrop />
         </div>
 
-        <h1
-          className="mt-6 text-4xl font-bold leading-relaxed tracking-tight"
-          style={{ color: '#0B1B1B' }}
-        >
-          راوي
-        </h1>
-        <p
-          className="mt-1.5 text-base font-semibold tracking-[0.22em]"
-          dir="ltr"
-          translate="no"
-          style={{ color: '#0B1B1B' }}
-        >
-          RAWI
-        </p>
-        <p
-          className="mt-3 text-xs font-medium tabular-nums"
-          style={{ color: 'rgba(11, 27, 27, 0.78)' }}
-        >
-          الإصدار 1.0
-        </p>
+        <div className="rawi-splash-identity mt-6 flex flex-col items-center">
+          <h1
+            className="text-4xl font-bold leading-relaxed tracking-tight"
+            style={{ color: '#0B1B1B' }}
+          >
+            راوي
+          </h1>
+          <p
+            className="mt-1 text-xs font-semibold tracking-[0.14em] tabular-nums"
+            style={{ color: '#0F2E2E' }}
+          >
+            <span dir="ltr" translate="no">
+              RAWI
+            </span>
+            <span className="mx-2" aria-hidden="true">
+              ·
+            </span>
+            <span>الإصدار 1.1</span>
+          </p>
+        </div>
       </div>
 
       <div
-        className="flex items-center gap-2 text-xs font-semibold"
-        style={{ color: '#0B1B1B' }}
+        className="rawi-splash-identity flex items-center gap-2 text-xs font-semibold"
+        style={{ color: '#0F2E2E' }}
       >
-        <MirvaLeafMark size={18} />
+        <MirvaLeafMark size={16} monochrome />
         <span dir="ltr" translate="no" className="tracking-[0.14em]">
           MIRVA
         </span>

@@ -20,14 +20,18 @@ import type {
   SettingsSubPage,
   ThemeMode,
 } from '../types/rawi';
-import type { TtsVoiceInfo } from '../lib/tts/ttsAdapter';
+import { groupVoicesByLanguage, type TtsVoiceInfo } from '../lib/tts/ttsAdapter';
 import {
   clearAllRawiData,
   estimateStorageUsage,
   exportLibraryJson,
   importLibraryJson,
 } from '../lib/db/database';
-import { formatBytes } from '../lib/text/direction';
+import {
+  formatBytes,
+  formatRate,
+  MISSING_ARABIC_VOICE_NOTICE,
+} from '../lib/text/direction';
 import { triggerTextDownload } from '../lib/export/bookmarksExport';
 import { MirvaLeafMark, RawiLogo } from '../components/RawiLogo';
 
@@ -39,6 +43,7 @@ interface SettingsScreenProps {
   onCloseSettings: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onPreviewVoice: (sampleText: string) => void;
+  onReplaySplash: () => void;
   onDataChanged: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -54,6 +59,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onCloseSettings,
   onUpdateSettings,
   onPreviewVoice,
+  onReplaySplash,
   onDataChanged,
   onNotify,
 }) => {
@@ -72,11 +78,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     }
   }, [subPage]);
 
+  const grouped = groupVoicesByLanguage(voices);
+
   const headerTitle =
     subPage === 'appearance'
       ? 'المظهر والقراءة'
       : subPage === 'voice'
-      ? 'الصوت وفواصل التنفس'
+      ? 'الصوت وفواصل التنفّس'
       : subPage === 'neural'
       ? 'الأصوات العصبية المتقدّمة'
       : subPage === 'data'
@@ -113,9 +121,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       await onDataChanged();
       const info = await estimateStorageUsage();
       setStorageInfo(info);
-      onNotify(
-        `تم استيراد ${res.booksAdded} كتاب و${res.bookmarksAdded} علامة.`,
-      );
+      onNotify(`تم استيراد ${res.booksAdded} كتاب و${res.bookmarksAdded} علامة.`);
     } catch (err) {
       onNotify(
         err instanceof Error ? err.message : 'ملف النسخة الاحتياطية غير صالح.',
@@ -141,31 +147,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     {
       id: 'appearance',
       title: 'المظهر والقراءة',
-      subtitle: 'النظام، فاتح، داكن، OLED، ولون الورق والخط',
+      subtitle: 'النظام، فاتح، داكن، OLED، والخطوط',
       Icon: Palette,
     },
     {
       id: 'voice',
-      title: 'الصوت وفواصل التنفس',
-      subtitle: 'اختيار الصوت، السرعة، النبرة، والوقفات الطبيعية',
+      title: 'الصوت وفواصل التنفّس',
+      subtitle: 'اختيار الصوت، السرعة، النبرة، والوقفات',
       Icon: Mic,
     },
     {
       id: 'neural',
       title: 'الأصوات العصبية المتقدّمة (قريباً)',
-      subtitle: 'خارطة الطريق للأصوات المحلية في الإصدار القادم',
+      subtitle: 'خارطة الطريق للأصوات المحلية',
       Icon: Sparkles,
     },
     {
       id: 'data',
       title: 'البيانات والنسخ الاحتياطي',
-      subtitle: 'استهلاك المساحة المحلية، تصدير واستيراد JSON',
+      subtitle: 'المساحة المحلية، تصدير واستيراد JSON',
       Icon: Database,
     },
     {
       id: 'about',
       title: 'عن التطبيق والخصوصية',
-      subtitle: 'بيان الخصوصية المحلي، MIRVA / ميرفا، الإصدار 1.0.0',
+      subtitle: 'راوي v1.1.0 · MIRVA / ميرفا',
       Icon: Info,
     },
   ];
@@ -175,7 +181,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       className="flex h-[100dvh] w-full flex-col overflow-hidden"
       style={{ backgroundColor: 'var(--rawi-bg)', color: 'var(--rawi-text)' }}
     >
-      {/* Focused Settings Header: Title flush RIGHT, Back arrow flush LEFT (in RTL) */}
+      {/* Title flush RIGHT, back arrow flush LEFT */}
       <header
         className="shrink-0 pt-safe"
         style={{
@@ -183,39 +189,34 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           borderBottom: '1px solid var(--rawi-border)',
         }}
       >
-        <div className="mx-auto flex h-[56px] max-w-3xl items-center justify-between px-4">
-          <h1 className="truncate text-lg font-bold">{headerTitle}</h1>
+        <div className="mx-auto flex h-[54px] max-w-3xl items-center justify-between px-4">
+          <h1 className="truncate text-base font-bold">{headerTitle}</h1>
           <button
             type="button"
             onClick={handleBack}
             aria-label={subPage ? 'رجوع إلى الإعدادات' : 'رجوع إلى التطبيق'}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--rawi-surface-2)]"
           >
-            <ArrowLeft size={21} />
+            <ArrowLeft size={20} />
           </button>
         </div>
       </header>
 
       <main className="rawi-scroll min-h-0 flex-1 overflow-y-auto overflow-x-clip">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-5 pb-12">
-          {/* Root Settings List */}
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-5 pb-12">
+          {/* Root Menu */}
           {subPage === null && (
             <div
-              className="overflow-hidden rounded-3xl"
-              style={{
-                backgroundColor: 'var(--rawi-surface)',
-                border: '1px solid var(--rawi-border)',
-              }}
+              className="divide-y rounded-3xl px-2"
+              style={{ backgroundColor: 'var(--rawi-surface)' }}
             >
-              {menuRows.map(({ id, title, subtitle, Icon }, idx) => (
+              {menuRows.map(({ id, title, subtitle, Icon }) => (
                 <button
                   key={id}
                   type="button"
                   onClick={() => onSetSubPage(id)}
-                  className="flex min-h-[68px] w-full items-center gap-4 px-4 py-3.5 text-right transition-colors hover:bg-[var(--rawi-surface-2)]"
-                  style={{
-                    borderTop: idx > 0 ? '1px solid var(--rawi-border)' : 'none',
-                  }}
+                  className="flex min-h-[66px] w-full items-center gap-3.5 px-2.5 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)] rounded-2xl"
+                  style={{ borderColor: 'var(--rawi-border)' }}
                 >
                   <div
                     className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
@@ -224,7 +225,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       color: 'var(--rawi-primary)',
                     }}
                   >
-                    <Icon size={19} />
+                    <Icon size={18} />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-bold">{title}</p>
@@ -235,24 +236,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       {subtitle}
                     </p>
                   </div>
-                  <ChevronLeft
-                    size={18}
-                    style={{ color: 'var(--rawi-text-soft)' }}
-                  />
+                  <ChevronLeft size={18} style={{ color: 'var(--rawi-text-soft)' }} />
                 </button>
               ))}
             </div>
           )}
 
-          {/* Appearance & Reading Sub-page */}
+          {/* Appearance & Reading */}
           {subPage === 'appearance' && (
             <div className="flex flex-col gap-6">
               <section>
-                <h2 className="mb-2.5 text-sm font-bold">مظهر التطبيق</h2>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <h2
+                  className="mb-2.5 text-xs font-semibold"
+                  style={{ color: 'var(--rawi-text-soft)' }}
+                >
+                  مظهر التطبيق
+                </h2>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {(
                     [
-                      { id: 'system', label: 'تلقائي (النظام)' },
+                      { id: 'system', label: 'النظام' },
                       { id: 'light', label: 'فاتح' },
                       { id: 'dark', label: 'داكن' },
                       { id: 'oled', label: 'OLED' },
@@ -264,7 +267,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                         key={opt.id}
                         type="button"
                         onClick={() => void onUpdateSettings({ theme: opt.id })}
-                        className="min-h-[48px] rounded-2xl px-3 text-sm font-semibold"
+                        className="min-h-[46px] rounded-2xl px-3 text-sm font-semibold"
                         style={{
                           backgroundColor: active
                             ? 'var(--rawi-primary)'
@@ -272,7 +275,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           color: active
                             ? 'var(--rawi-on-primary)'
                             : 'var(--rawi-text)',
-                          border: active ? 'none' : '1px solid var(--rawi-border)',
                         }}
                       >
                         <span translate={opt.id === 'oled' ? 'no' : undefined}>
@@ -285,11 +287,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </section>
 
               <section>
-                <h2 className="mb-2.5 text-sm font-bold">لون ورق القارئ الافتراضي</h2>
-                <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-5">
+                <h2
+                  className="mb-2.5 text-xs font-semibold"
+                  style={{ color: 'var(--rawi-text-soft)' }}
+                >
+                  لون ورق القارئ
+                </h2>
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
                   {(
                     [
-                      { id: 'auto', label: 'مطابق للنظام' },
+                      { id: 'auto', label: 'تلقائي' },
                       { id: 'paper', label: 'ورقي دافئ' },
                       { id: 'light', label: 'أبيض' },
                       { id: 'dark', label: 'داكن' },
@@ -310,9 +317,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           color: active
                             ? 'var(--rawi-primary)'
                             : 'var(--rawi-text)',
-                          border: active
-                            ? '1.5px solid var(--rawi-primary)'
-                            : '1px solid var(--rawi-border)',
                         }}
                       >
                         {opt.label}
@@ -323,8 +327,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </section>
 
               <section>
-                <h2 className="mb-2.5 text-sm font-bold">خط القراءة الافتراضي</h2>
-                <div className="grid grid-cols-2 gap-2.5">
+                <h2
+                  className="mb-2.5 text-xs font-semibold"
+                  style={{ color: 'var(--rawi-text-soft)' }}
+                >
+                  خط القراءة الافتراضي
+                </h2>
+                <div className="grid grid-cols-2 gap-2">
                   {(
                     [
                       { id: 'naskh', label: 'Noto Naskh Arabic' },
@@ -347,9 +356,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           color: active
                             ? 'var(--rawi-primary)'
                             : 'var(--rawi-text)',
-                          border: active
-                            ? '1.5px solid var(--rawi-primary)'
-                            : '1px solid var(--rawi-border)',
                         }}
                       >
                         {opt.label}
@@ -361,28 +367,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
           )}
 
-          {/* Voice & Breathing Pauses Sub-page */}
+          {/* Voice & Breathing Pauses */}
           {subPage === 'voice' && (
             <div className="flex flex-col gap-5">
               <section
-                className="flex flex-col gap-3 rounded-3xl p-4"
-                style={{
-                  backgroundColor: 'var(--rawi-surface)',
-                  border: '1px solid var(--rawi-border)',
-                }}
+                className="flex flex-col gap-4 rounded-3xl p-5"
+                style={{ backgroundColor: 'var(--rawi-surface)' }}
               >
-                <label
-                  htmlFor="rawi-settings-voice"
-                  className="text-sm font-bold"
-                >
-                  الصوت المستخدم
-                </label>
-                {voices.length === 0 ? (
-                  <p className="text-xs leading-relaxed" style={{ color: 'var(--rawi-text-muted)' }}>
-                    لا توجد أصوات معلنة من المتصفح حالياً. عند توفر أصوات عربية أو
-                    إنجليزية ستظهر هنا مع بيان ما إذا كانت محلية أم تتطلب اتصالاً.
-                  </p>
-                ) : (
+                <div>
+                  <label
+                    htmlFor="rawi-settings-voice"
+                    className="mb-2 block text-xs font-semibold"
+                    style={{ color: 'var(--rawi-text-soft)' }}
+                  >
+                    الصوت المستخدم
+                  </label>
                   <select
                     id="rawi-settings-voice"
                     value={settings.ttsVoiceName}
@@ -395,26 +394,55 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       color: 'var(--rawi-text)',
                     }}
                   >
-                    <option value="">تلقائي (يفضّل العربية المحلية)</option>
-                    {voices.map((v) => (
-                      <option key={v.id} value={v.name}>
-                        {v.name} ({v.lang}) —{' '}
-                        {v.localService === true
-                          ? 'محلي'
-                          : v.localService === false
-                          ? 'شبكي'
-                          : 'غير محدّد'}
-                      </option>
-                    ))}
+                    <option value="">تلقائي (ذكي حسب اللغة)</option>
+                    {grouped.arabic.length > 0 && (
+                      <optgroup label="الأصوات العربية">
+                        {grouped.arabic.map((v) => (
+                          <option key={v.id} value={v.name}>
+                            {v.displayName} ({v.lang})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {grouped.english.length > 0 && (
+                      <optgroup label="الأصوات الإنجليزية">
+                        {grouped.english.map((v) => (
+                          <option key={v.id} value={v.name}>
+                            {v.displayName} ({v.lang})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {grouped.other.length > 0 && (
+                      <optgroup label={`لغات أخرى (${grouped.other.length})`}>
+                        {grouped.other.map((v) => (
+                          <option key={v.id} value={v.name}>
+                            {v.displayName} ({v.lang})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
-                )}
 
-                <div className="mt-1">
+                  {grouped.arabic.length === 0 && (
+                    <p
+                      className="mt-2.5 rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed"
+                      style={{
+                        backgroundColor: 'var(--rawi-warning-bg)',
+                        color: 'var(--rawi-warning)',
+                      }}
+                    >
+                      {MISSING_ARABIC_VOICE_NOTICE}
+                    </p>
+                  )}
+                </div>
+
+                <div dir="ltr">
                   <div className="mb-1 flex items-center justify-between text-xs font-semibold">
-                    <span style={{ color: 'var(--rawi-text-muted)' }}>السرعة</span>
-                    <span className="tabular-nums" dir="ltr">
-                      {settings.ttsRate.toFixed(2).replace(/\.00$/, '')}x
+                    <span className="tabular-nums" translate="no">
+                      {formatRate(settings.ttsRate)}
                     </span>
+                    <span style={{ color: 'var(--rawi-text-muted)' }}>السرعة</span>
                   </div>
                   <input
                     type="range"
@@ -429,11 +457,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   />
                 </div>
 
-                <div>
+                <div dir="ltr">
                   <div className="mb-1 flex items-center justify-between text-xs font-semibold">
-                    <span style={{ color: 'var(--rawi-text-muted)' }}>النبرة (Pitch)</span>
-                    <span className="tabular-nums" dir="ltr">
+                    <span className="tabular-nums" translate="no">
                       {settings.ttsPitch.toFixed(2)}
+                    </span>
+                    <span style={{ color: 'var(--rawi-text-muted)' }}>
+                      النبرة
                     </span>
                   </div>
                   <input
@@ -452,7 +482,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => onPreviewVoice(SAMPLE_ARABIC)}
-                  className="mt-1 flex min-h-[44px] items-center justify-center gap-2 rounded-2xl text-sm font-semibold"
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-2xl text-sm font-semibold"
                   style={{
                     backgroundColor: 'var(--rawi-primary)',
                     color: 'var(--rawi-on-primary)',
@@ -464,13 +494,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </section>
 
               <section
-                className="flex flex-col gap-3 rounded-3xl p-4"
-                style={{
-                  backgroundColor: 'var(--rawi-surface)',
-                  border: '1px solid var(--rawi-border)',
-                }}
+                className="flex flex-col gap-3 rounded-3xl p-5"
+                style={{ backgroundColor: 'var(--rawi-surface)' }}
               >
-                <h2 className="text-sm font-bold">فواصل التنفس</h2>
+                <h2 className="text-sm font-bold">فواصل التنفّس</h2>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
@@ -505,11 +532,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </section>
 
               <section
-                className="flex flex-col divide-y rounded-3xl"
-                style={{
-                  backgroundColor: 'var(--rawi-surface)',
-                  border: '1px solid var(--rawi-border)',
-                }}
+                className="flex flex-col divide-y rounded-3xl px-2"
+                style={{ backgroundColor: 'var(--rawi-surface)' }}
               >
                 <button
                   type="button"
@@ -518,12 +542,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       stripTatweelForTts: !settings.stripTatweelForTts,
                     })
                   }
-                  className="flex min-h-[58px] items-center justify-between gap-3 px-4 py-3 text-right"
+                  className="flex min-h-[58px] items-center justify-between gap-3 px-3 py-3 text-right"
                 >
                   <div>
                     <p className="text-sm font-bold">تجاهل التطويل للنطق</p>
                     <p className="text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
-                      يبقى النص المعروض كما هو دون تغيير
+                      يبقى النص المعروض كما هو
                     </p>
                   </div>
                   <span
@@ -545,7 +569,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       stripDiacriticsForTts: !settings.stripDiacriticsForTts,
                     })
                   }
-                  className="flex min-h-[58px] items-center justify-between gap-3 px-4 py-3 text-right"
+                  className="flex min-h-[58px] items-center justify-between gap-3 px-3 py-3 text-right"
                   style={{ borderColor: 'var(--rawi-border)' }}
                 >
                   <div>
@@ -553,7 +577,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       تخفيف التشكيل عند تعثّر المحرّك
                     </p>
                     <p className="text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
-                      يحذف الحركات من مسار النطق فقط مع بقاء التشكيل على الشاشة
+                      يحذف الحركات من مسار النطق فقط
                     </p>
                   </div>
                   <span
@@ -570,26 +594,23 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </section>
 
               <p
-                className="rounded-2xl px-4 py-3 text-xs leading-relaxed"
-                style={{
-                  backgroundColor: 'var(--rawi-surface-2)',
-                  color: 'var(--rawi-text-muted)',
-                }}
+                className="px-2 text-xs leading-relaxed"
+                style={{ color: 'var(--rawi-text-soft)' }}
               >
-                فتح إعدادات النطق في النظام سيكون متاحاً مباشرةً في نسخة أندرويد
-                القادمة (<span dir="ltr" translate="no" className="font-mono-ltr">com.mirva.rawi</span>).
+                فتح إعدادات النطق في النظام سيكون متاحاً مباشرةً في نسخة Android (
+                <span dir="ltr" translate="no" className="font-mono-ltr">
+                  com.mirva.rawi
+                </span>
+                ).
               </p>
             </div>
           )}
 
-          {/* Neural Voices Roadmap (honest, zero fake downloads) */}
+          {/* Neural Voices Roadmap */}
           {subPage === 'neural' && (
             <div
               className="flex flex-col gap-3 rounded-3xl p-5"
-              style={{
-                backgroundColor: 'var(--rawi-surface)',
-                border: '1px solid var(--rawi-border)',
-              }}
+              style={{ backgroundColor: 'var(--rawi-surface)' }}
             >
               <div className="flex items-center gap-3">
                 <div
@@ -604,23 +625,27 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 <div>
                   <h2 className="text-base font-bold">قريباً في الإصدار 2.0</h2>
                   <p className="text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
-                    حِزم أصوات عصبية محلية تعمل دون اتصال
+                    حِزم أصوات عصبية محلية دون اتصال
                   </p>
                 </div>
               </div>
               <p className="text-sm leading-relaxed" style={{ color: 'var(--rawi-text-muted)' }}>
-                نخطط في إصدار مستقل لاحق (`v2.0`) لدعم حِزم أصوات عربية عصبية
-                اختيارية مضغوطة تعمل بالكامل على الجهاز (مثل{' '}
+                نخطط في إصدار مستقل لاحق (
+                <span dir="ltr" translate="no" className="font-mono-ltr">
+                  v2.0
+                </span>
+                ) لدعم حِزم أصوات عربية عصبية اختيارية مضغوطة تعمل بالكامل على
+                الجهاز (مثل{' '}
                 <span dir="ltr" translate="no" className="font-mono-ltr">
                   Piper / ONNX
                 </span>
                 )، دون أي رفع لنصوصك أو اعتماد على خوادم خارجية. لا توجد ملفات
-                للتنزيل في الإصدار الحالي `v1.0.0`.
+                للتنزيل في الإصدار الحالي.
               </p>
             </div>
           )}
 
-          {/* Data & Backup Sub-page */}
+          {/* Data & Backup */}
           {subPage === 'data' && (
             <div className="flex flex-col gap-4">
               <input
@@ -632,28 +657,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               />
 
               <section
-                className="flex flex-col gap-2 rounded-3xl p-5"
-                style={{
-                  backgroundColor: 'var(--rawi-surface)',
-                  border: '1px solid var(--rawi-border)',
-                }}
+                className="flex flex-col divide-y rounded-3xl px-5"
+                style={{ backgroundColor: 'var(--rawi-surface)' }}
               >
-                <h2 className="text-sm font-bold">التخزين المحلي</h2>
-                <p className="text-sm tabular-nums" style={{ color: 'var(--rawi-text-muted)' }}>
-                  عدد الكتب: <strong style={{ color: 'var(--rawi-text)' }}>{storageInfo?.bookCount ?? '—'}</strong>
-                </p>
-                <p className="text-sm" style={{ color: 'var(--rawi-text-muted)' }}>
-                  المساحة المستخدمة:{' '}
-                  <span className="font-mono-ltr font-semibold" style={{ color: 'var(--rawi-text)' }}>
+                <div className="flex items-center justify-between py-3.5 text-sm">
+                  <span style={{ color: 'var(--rawi-text-muted)' }}>عدد الكتب</span>
+                  <span className="font-bold tabular-nums">
+                    {storageInfo?.bookCount ?? '—'}
+                  </span>
+                </div>
+                <div
+                  className="flex items-center justify-between py-3.5 text-sm"
+                  style={{ borderColor: 'var(--rawi-border)' }}
+                >
+                  <span style={{ color: 'var(--rawi-text-muted)' }}>
+                    المساحة المستخدمة
+                  </span>
+                  <span className="font-mono-ltr font-semibold">
                     {storageInfo ? formatBytes(storageInfo.usageBytes) : '—'}
                   </span>
-                </p>
-                <p className="text-sm" style={{ color: 'var(--rawi-text-muted)' }}>
-                  ملفات الصوت المحفوظة:{' '}
-                  <span className="font-mono-ltr font-semibold" style={{ color: 'var(--rawi-text)' }}>
+                </div>
+                <div
+                  className="flex items-center justify-between py-3.5 text-sm"
+                  style={{ borderColor: 'var(--rawi-border)' }}
+                >
+                  <span style={{ color: 'var(--rawi-text-muted)' }}>
+                    ملفات الصوت
+                  </span>
+                  <span className="font-mono-ltr font-semibold">
                     {storageInfo ? formatBytes(storageInfo.audioBytes) : '—'}
                   </span>
-                </p>
+                </div>
               </section>
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -667,7 +701,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   }}
                 >
                   <Download size={17} />
-                  <span>تصدير نسخة احتياطية (JSON)</span>
+                  <span>تصدير نسخة (JSON)</span>
                 </button>
 
                 <button
@@ -676,7 +710,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl text-sm font-semibold"
                   style={{
                     backgroundColor: 'var(--rawi-surface)',
-                    border: '1px solid var(--rawi-border)',
                     color: 'var(--rawi-text)',
                   }}
                 >
@@ -687,15 +720,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
               <section
                 className="rounded-3xl p-4"
-                style={{
-                  backgroundColor: 'var(--rawi-surface)',
-                  border: '1px solid var(--rawi-border)',
-                }}
+                style={{ backgroundColor: 'var(--rawi-surface)' }}
               >
                 {confirmClear ? (
                   <div className="flex flex-col gap-3">
-                    <p className="text-sm font-semibold" style={{ color: 'var(--rawi-danger)' }}>
-                      سيتم حذف جميع الكتب والعلامات والتقدّم من هذا المتصفح. هل أنت متأكد؟
+                    <p
+                      className="text-sm font-semibold"
+                      style={{ color: 'var(--rawi-danger)' }}
+                    >
+                      سيتم حذف جميع الكتب والعلامات والتقدّم من هذا المتصفح. هل أنت
+                      متأكد؟
                     </p>
                     <div className="flex items-center gap-2">
                       <button
@@ -734,20 +768,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
           )}
 
-          {/* About & Privacy Sub-page */}
+          {/* About & Privacy with Tappable Logo Animation Replay */}
           {subPage === 'about' && (
             <div
-              className="flex flex-col items-center gap-4 rounded-3xl p-6 text-center"
-              style={{
-                backgroundColor: 'var(--rawi-surface)',
-                border: '1px solid var(--rawi-border)',
-              }}
+              className="flex flex-col items-center gap-4 rounded-3xl p-7 text-center"
+              style={{ backgroundColor: 'var(--rawi-surface)' }}
             >
-              <RawiLogo size={64} variant="badge" />
+              <button
+                type="button"
+                onClick={onReplaySplash}
+                aria-label="معاينة الأنيميشن"
+                className="group flex flex-col items-center gap-2 rounded-3xl p-2 transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--rawi-primary)]"
+              >
+                <RawiLogo size={72} variant="static" />
+                <span
+                  className="text-[11px] font-semibold"
+                  style={{ color: 'var(--rawi-primary)' }}
+                >
+                  معاينة الأنيميشن
+                </span>
+              </button>
+
               <div>
                 <h2 className="text-2xl font-bold">راوي</h2>
                 <p
-                  className="text-sm font-semibold tracking-[0.18em]"
+                  className="mt-0.5 text-xs font-semibold tracking-[0.2em]"
                   dir="ltr"
                   translate="no"
                   style={{ color: 'var(--rawi-text-muted)' }}
@@ -758,7 +803,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
               <div className="flex items-center gap-2 text-xs font-semibold">
                 <span className="font-mono-ltr" translate="no">
-                  v1.0.0
+                  v1.1.0
                 </span>
                 <span aria-hidden="true">·</span>
                 <span
@@ -775,15 +820,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 style={{ color: 'var(--rawi-text-muted)' }}
               >
                 تطبيق محلي بالكامل صُمّم لخصوصية القارئ: كتبك، وملفاتك الصوتية،
-                واقتباساتك تبقى محفوظة داخل جهازك وحده ولا تغادره إلى أي خادم
-                خارجي. لا يحتاج إلى حساب أو مفتاح واجهة برمجة.
+                واقتباساتك تبقى داخل جهازك وحده ولا تغادره إلى أي خادم خارجي.
               </p>
 
               <div
                 className="mt-2 flex items-center gap-2 text-xs font-semibold"
                 style={{ color: 'var(--rawi-text-muted)' }}
               >
-                <MirvaLeafMark size={18} />
+                <MirvaLeafMark size={17} />
                 <span dir="ltr" translate="no" className="tracking-[0.14em]">
                   MIRVA
                 </span>
