@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -92,6 +93,14 @@ describe('MIRVA contrast & static safety audit', () => {
         hits.push(path.relative(ROOT, f));
       }
     }
+    expect(hits).toEqual([]);
+  });
+
+  it('tracks zero keystore, secret, or backup credential files in Git', () => {
+    const tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const hits = tracked.filter((f) => /\.(jks|keystore|p12|pem|apk|aab)$|-backup\.txt$|^local\.properties$/i.test(f));
     expect(hits).toEqual([]);
   });
 });

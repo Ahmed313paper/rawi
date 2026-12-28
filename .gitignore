@@ -4,5 +4,19 @@ dist/
 coverage/
 .DS_Store
 *.log
-.env*
+
+# Environment & secrets
+.env
+.env.*
 !.env.example
+*.jks
+*.keystore
+*.p12
+*.pem
+*-backup.txt
+
+# Android local / build outputs
+local.properties
+android/app/release/
+*.apk
+*.aab
