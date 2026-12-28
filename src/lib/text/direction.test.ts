@@ -1,5 +1,4 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
+import { describe, expect, it } from 'vitest';
 import {
   cleanVoiceDisplayName,
   formatChapterCount,
@@ -8,49 +7,44 @@ import {
   isBookComplete,
 } from './direction';
 
-test('formatRate trims trailing zeros consistently', () => {
-  assert.equal(formatRate(0.6), '0.6x');
-  assert.equal(formatRate(0.75), '0.75x');
-  assert.equal(formatRate(0.9), '0.9x');
-  assert.equal(formatRate(1.0), '1x');
-  assert.equal(formatRate(1.25), '1.25x');
-  assert.equal(formatRate(1.5), '1.5x');
-  assert.equal(formatRate(1.75), '1.75x');
-  assert.equal(formatRate(2.0), '2x');
-});
+describe('direction and formatting helpers', () => {
+  it('formatRate trims trailing zeros consistently', () => {
+    expect(formatRate(0.6)).toBe('0.6x');
+    expect(formatRate(0.75)).toBe('0.75x');
+    expect(formatRate(0.9)).toBe('0.9x');
+    expect(formatRate(1.0)).toBe('1x');
+    expect(formatRate(1.25)).toBe('1.25x');
+    expect(formatRate(1.5)).toBe('1.5x');
+    expect(formatRate(1.75)).toBe('1.75x');
+    expect(formatRate(2.0)).toBe('2x');
+  });
 
-test('isBookComplete requires strictly 100% completion', () => {
-  assert.equal(isBookComplete(null), false);
-  assert.equal(isBookComplete({ percentComplete: 0 }), false);
-  assert.equal(isBookComplete({ percentComplete: 75 }), false);
-  assert.equal(isBookComplete({ percentComplete: 99 }), false);
-  assert.equal(isBookComplete({ percentComplete: 100 }), true);
-});
+  it('isBookComplete requires strictly 100% completion', () => {
+    expect(isBookComplete(null)).toBe(false);
+    expect(isBookComplete({ percentComplete: 0 })).toBe(false);
+    expect(isBookComplete({ percentComplete: 75 })).toBe(false);
+    expect(isBookComplete({ percentComplete: 99 })).toBe(false);
+    expect(isBookComplete({ percentComplete: 100 })).toBe(true);
+  });
 
-test('cleanVoiceDisplayName strips raw script suffixes cleanly', () => {
-  assert.equal(
-    cleanVoiceDisplayName('Punjabi India#Guru (Female)'),
-    'Punjabi India (Female)',
-  );
-  assert.equal(
-    cleanVoiceDisplayName('Russian#Cyrl voice'),
-    'Russian voice',
-  );
-  assert.equal(
-    cleanVoiceDisplayName('Chinese#Hans'),
-    'Chinese',
-  );
-});
+  it('cleanVoiceDisplayName strips raw script suffixes cleanly', () => {
+    expect(cleanVoiceDisplayName('Punjabi India#Guru (Female)')).toBe(
+      'Punjabi India (Female)',
+    );
+    expect(cleanVoiceDisplayName('Russian#Cyrl voice')).toBe('Russian voice');
+    expect(cleanVoiceDisplayName('Chinese#Hans')).toBe('Chinese');
+  });
 
-test('isArabicChunk routes Arabic vs English scripts accurately', () => {
-  assert.equal(isArabicChunk('القراءة الهادئة'), true);
-  assert.equal(isArabicChunk('Deep reading matters'), false);
-  assert.equal(isArabicChunk('تطبيق Rawi للقراءة'), true);
-});
+  it('isArabicChunk routes Arabic vs English scripts accurately', () => {
+    expect(isArabicChunk('القراءة الهادئة')).toBe(true);
+    expect(isArabicChunk('Deep reading matters')).toBe(false);
+    expect(isArabicChunk('تطبيق Rawi للقراءة')).toBe(true);
+  });
 
-test('formatChapterCount follows Arabic dual/plural grammar', () => {
-  assert.equal(formatChapterCount(1), 'فصل واحد');
-  assert.equal(formatChapterCount(2), 'فصلان');
-  assert.equal(formatChapterCount(5), '5 فصول');
-  assert.equal(formatChapterCount(12), '12 فصلاً');
+  it('formatChapterCount follows Arabic dual/plural grammar', () => {
+    expect(formatChapterCount(1)).toBe('فصل واحد');
+    expect(formatChapterCount(2)).toBe('فصلان');
+    expect(formatChapterCount(5)).toBe('5 فصول');
+    expect(formatChapterCount(12)).toBe('12 فصلاً');
+  });
 });

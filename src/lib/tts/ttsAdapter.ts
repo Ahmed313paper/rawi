@@ -3,15 +3,13 @@
  *
  * All UI and playback orchestration communicates exclusively through `TtsAdapter`.
  *
- * Capacitor 8 Android Swap Point (`com.mirva.rawi`):
- * -------------------------------------------------
- * When packaging with Capacitor 8, create `CapacitorRawiTtsAdapter implements TtsAdapter`
- * backed by a native `RawiTtsPlugin` wrapping `android.speech.tts.TextToSpeech`
- * (`UtteranceProgressListener.onRangeStart(utteranceId, start, end, frame)`).
- * Replace `createDefaultTtsAdapter()` below to return `CapacitorRawiTtsAdapter`
- * when running inside Capacitor native shell — zero UI component changes required.
+ * - On Android native (`Capacitor.isNativePlatform()`): uses `CapacitorRawiTtsAdapter`
+ *   backed by `RawiTtsPlugin.java` (`android.speech.tts.TextToSpeech` + `onRangeStart`
+ *   on API 26+ for true live word-boundary highlighting).
+ * - On web/Vercel previews: uses `WebSpeechTtsAdapter` (`window.speechSynthesis`).
  */
 
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { cleanVoiceDisplayName, isArabicChunk, MISSING_ARABIC_VOICE_NOTICE } from '../text/direction';
 
 export interface TtsVoiceInfo {
@@ -21,6 +19,7 @@ export interface TtsVoiceInfo {
   lang: string;
   localService: boolean | null;
   isDefault: boolean;
+  quality?: number;
 }
 
 export interface TtsSpeakRequest {
@@ -53,6 +52,45 @@ export interface TtsAdapter {
   dispose(): void;
 }
 
+interface RawiNativeVoice {
+  name: string;
+  locale: string;
+  isNetworkConnectionRequired: boolean;
+  quality?: number;
+}
+
+interface RawiTtsPluginInterface {
+  getVoices(): Promise<{ voices: RawiNativeVoice[] }>;
+  speak(options: {
+    utteranceId: string;
+    text: string;
+    rate: number;
+    pitch: number;
+    voiceName?: string;
+    lang?: string;
+  }): Promise<void>;
+  stop(): Promise<void>;
+  openSystemTtsSettings(): Promise<void>;
+  addListener(
+    eventName: 'ttsStart',
+    listenerFunc: (data: { utteranceId: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'ttsRange',
+    listenerFunc: (data: { utteranceId: string; start: number; end: number }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'ttsDone',
+    listenerFunc: (data: { utteranceId: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'ttsError',
+    listenerFunc: (data: { utteranceId: string; code: number; message?: string }) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
+const RawiTts = registerPlugin<RawiTtsPluginInterface>('RawiTts');
+
 function sortVoicesArabicFirst(voices: TtsVoiceInfo[]): TtsVoiceInfo[] {
   const rank = (v: TtsVoiceInfo): number => {
     const lang = v.lang.toLowerCase();
@@ -84,6 +122,147 @@ export function groupVoicesByLanguage(voices: TtsVoiceInfo[]): {
     else other.push(v);
   }
   return { arabic, english, other };
+}
+
+/**
+ * Native Capacitor Android TTS adapter backed by `RawiTtsPlugin.java`.
+ * Uses `android.speech.tts.TextToSpeech` with `onRangeStart` (API 26+)
+ * for live word-boundary highlighting and real offline voice metadata.
+ */
+export class CapacitorRawiTtsAdapter implements TtsAdapter {
+  readonly id = 'capacitor-rawi-tts';
+  private events: TtsAdapterEvents = {};
+  private runToken = 0;
+  private activeUtteranceId: string | null = null;
+  private activeCallerToken: number | undefined;
+  private listeners: PluginListenerHandle[] = [];
+  private listenersAttached = false;
+
+  constructor() {
+    void this.ensureListeners();
+  }
+
+  private async ensureListeners(): Promise<void> {
+    if (this.listenersAttached) return;
+    this.listenersAttached = true;
+
+    try {
+      const hStart = await RawiTts.addListener('ttsStart', (data) => {
+        if (!data || data.utteranceId !== this.activeUtteranceId) return;
+        this.events.onStart?.(this.activeCallerToken);
+      });
+      const hRange = await RawiTts.addListener('ttsRange', (data) => {
+        if (!data || data.utteranceId !== this.activeUtteranceId) return;
+        if (typeof data.start === 'number' && typeof data.end === 'number' && data.end > data.start) {
+          this.events.onRange?.(data.start, data.end, this.activeCallerToken);
+        }
+      });
+      const hDone = await RawiTts.addListener('ttsDone', (data) => {
+        if (!data || data.utteranceId !== this.activeUtteranceId) return;
+        const callerToken = this.activeCallerToken;
+        this.activeUtteranceId = null;
+        this.events.onEnd?.(callerToken);
+      });
+      const hErr = await RawiTts.addListener('ttsError', (data) => {
+        if (!data || data.utteranceId !== this.activeUtteranceId) return;
+        const callerToken = this.activeCallerToken;
+        this.activeUtteranceId = null;
+        this.events.onError?.(
+          data.message || 'تعذّر نطق هذا المقطع عبر محرّك الصوت في أندرويد.',
+          callerToken,
+        );
+      });
+      this.listeners.push(hStart, hRange, hDone, hErr);
+    } catch {
+      this.listenersAttached = false;
+    }
+  }
+
+  isSupported(): boolean {
+    return Capacitor.isNativePlatform();
+  }
+
+  supportsNativeSettings(): boolean {
+    return true;
+  }
+
+  setEvents(events: TtsAdapterEvents): void {
+    this.events = events;
+  }
+
+  async getVoices(): Promise<TtsVoiceInfo[]> {
+    try {
+      const res = await RawiTts.getVoices();
+      const raw = res?.voices || [];
+      const mapped: TtsVoiceInfo[] = raw.map((v) => ({
+        id: v.name,
+        name: v.name,
+        displayName: cleanVoiceDisplayName(v.name) || v.name,
+        lang: v.locale || '',
+        localService: !v.isNetworkConnectionRequired,
+        isDefault: false,
+        quality: v.quality,
+      }));
+      return sortVoicesArabicFirst(mapped);
+    } catch {
+      return [];
+    }
+  }
+
+  speak(req: TtsSpeakRequest): void {
+    void this.ensureListeners();
+
+    this.runToken += 1;
+    const utteranceId = `rawi_${Date.now()}_${this.runToken}`;
+    this.activeUtteranceId = utteranceId;
+    this.activeCallerToken = req.token;
+
+    const chunkIsArabic = req.lang
+      ? req.lang.toLowerCase().startsWith('ar')
+      : isArabicChunk(req.text);
+    const targetLang = chunkIsArabic ? 'ar' : 'en';
+
+    void RawiTts.speak({
+      utteranceId,
+      text: req.text,
+      rate: Math.max(0.6, Math.min(2.0, req.rate || 1.0)),
+      pitch: Math.max(0.75, Math.min(1.3, req.pitch || 1.0)),
+      voiceName: req.voiceName || undefined,
+      lang: targetLang,
+    }).catch(() => {
+      if (this.activeUtteranceId !== utteranceId) return;
+      const callerToken = this.activeCallerToken;
+      this.activeUtteranceId = null;
+      this.events.onError?.(
+        targetLang === 'ar'
+          ? MISSING_ARABIC_VOICE_NOTICE
+          : 'تعذّر بدء النطق عبر محرّك الصوت في أندرويد.',
+        callerToken,
+      );
+    });
+  }
+
+  stop(): void {
+    this.runToken += 1;
+    this.activeUtteranceId = null;
+    this.activeCallerToken = undefined;
+    void RawiTts.stop().catch(() => {
+      // ignore stop errors
+    });
+  }
+
+  async openNativeSettings(): Promise<void> {
+    await RawiTts.openSystemTtsSettings();
+  }
+
+  dispose(): void {
+    this.stop();
+    for (const h of this.listeners) {
+      void h.remove();
+    }
+    this.listeners = [];
+    this.listenersAttached = false;
+  }
 }
 
 export class WebSpeechTtsAdapter implements TtsAdapter {
@@ -323,7 +502,8 @@ export class WebSpeechTtsAdapter implements TtsAdapter {
 }
 
 export function createDefaultTtsAdapter(): TtsAdapter {
-  // Future Capacitor 8 hook:
-  // if ((window as any).Capacitor?.isNativePlatform?.()) return new CapacitorRawiTtsAdapter();
+  if (Capacitor.isNativePlatform()) {
+    return new CapacitorRawiTtsAdapter();
+  }
   return new WebSpeechTtsAdapter();
 }

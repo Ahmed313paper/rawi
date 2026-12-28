@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -407,6 +409,31 @@ export default function App() {
     prevTabBeforeListening,
   ]);
 
+  // Android hardware / Predictive Back via @capacitor/app -> window.__MIRVA_BACK__()
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let handle: { remove: () => Promise<void> } | null = null;
+    void CapApp.addListener('backButton', () => {
+      const handled = window.__MIRVA_BACK__?.() ?? false;
+      if (!handled) {
+        void CapApp.minimizeApp();
+      }
+    }).then((h) => {
+      if (disposed) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    });
+    return () => {
+      disposed = true;
+      if (handle) {
+        void handle.remove();
+      }
+    };
+  }, []);
+
   // Focused screens hide root header & bottom nav for calm immersion (no double headers!)
   const isFocusedMode = activeTab === 'reader' || activeTab === 'listening';
 
@@ -454,6 +481,19 @@ export default function App() {
             )
           }
           onReplaySplash={replaySplash}
+          onOpenNativeTtsSettings={() => {
+            const adapter = playbackController.getAdapter();
+            if (adapter.supportsNativeSettings() && adapter.openNativeSettings) {
+              void adapter.openNativeSettings().catch(() => {
+                notify('تعذّر فتح إعدادات النطق في النظام.');
+              });
+            } else {
+              notify('إعدادات محرّك النطق متاحة مباشرةً داخل تطبيق أندرويد.');
+            }
+          }}
+          supportsNativeTtsSettings={playbackController
+            .getAdapter()
+            .supportsNativeSettings()}
           onDataChanged={reloadDatabaseState}
           onNotify={notify}
         />

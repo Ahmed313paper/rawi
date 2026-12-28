@@ -43,6 +43,8 @@ interface SettingsScreenProps {
   onCloseSettings: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onPreviewVoice: (sampleText: string) => void;
+  onOpenNativeTtsSettings: () => void;
+  supportsNativeTtsSettings: boolean;
   onReplaySplash: () => void;
   onDataChanged: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -59,6 +61,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onCloseSettings,
   onUpdateSettings,
   onPreviewVoice,
+  onOpenNativeTtsSettings,
+  supportsNativeTtsSettings,
   onReplaySplash,
   onDataChanged,
   onNotify,
@@ -593,16 +597,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </button>
               </section>
 
-              <p
-                className="px-2 text-xs leading-relaxed"
-                style={{ color: 'var(--rawi-text-soft)' }}
-              >
-                فتح إعدادات النطق في النظام سيكون متاحاً مباشرةً في نسخة Android (
-                <span dir="ltr" translate="no" className="font-mono-ltr">
-                  com.mirva.rawi
-                </span>
-                ).
-              </p>
+              {supportsNativeTtsSettings ? (
+                <button
+                  type="button"
+                  onClick={onOpenNativeTtsSettings}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl text-sm font-semibold"
+                  style={{
+                    backgroundColor: 'var(--rawi-surface)',
+                    color: 'var(--rawi-primary)',
+                  }}
+                >
+                  <Mic size={16} />
+                  <span>إعدادات أصوات النظام (تنزيل أصوات عربية دون إنترنت)</span>
+                </button>
+              ) : (
+                <p
+                  className="px-2 text-xs leading-relaxed"
+                  style={{ color: 'var(--rawi-text-soft)' }}
+                >
+                  فتح إعدادات النطق في النظام متاح مباشرةً في نسخة Android (
+                  <span dir="ltr" translate="no" className="font-mono-ltr">
+                    com.mirva.rawi
+                  </span>
+                  ).
+                </p>
+              )}
             </div>
           )}
 
@@ -811,7 +830,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   translate="no"
                   style={{ color: 'var(--rawi-text-muted)' }}
                 >
-                  web-core
+                  {supportsNativeTtsSettings ? 'android-capacitor' : 'web-core'}
                 </span>
               </div>
 

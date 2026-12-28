@@ -719,12 +719,29 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                       <span className="truncate text-sm font-semibold">
                         {v.displayName}
                       </span>
-                      <span
-                        className="font-mono-ltr shrink-0 text-[11px]"
-                        style={{ color: 'var(--rawi-text-soft)' }}
-                        translate="no"
-                      >
-                        {v.lang}
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {v.localService !== null && (
+                          <span
+                            className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                            style={{
+                              backgroundColor: v.localService
+                                ? 'var(--rawi-accent-tint)'
+                                : 'var(--rawi-warning-bg)',
+                              color: v.localService
+                                ? 'var(--rawi-primary)'
+                                : 'var(--rawi-warning)',
+                            }}
+                          >
+                            {v.localService ? 'محلي' : 'شبكة'}
+                          </span>
+                        )}
+                        <span
+                          className="font-mono-ltr text-[11px]"
+                          style={{ color: 'var(--rawi-text-soft)' }}
+                          translate="no"
+                        >
+                          {v.lang}
+                        </span>
                       </span>
                     </button>
                   );
@@ -762,12 +779,29 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                       <span className="truncate text-sm font-semibold">
                         {v.displayName}
                       </span>
-                      <span
-                        className="font-mono-ltr shrink-0 text-[11px]"
-                        style={{ color: 'var(--rawi-text-soft)' }}
-                        translate="no"
-                      >
-                        {v.lang}
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {v.localService !== null && (
+                          <span
+                            className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                            style={{
+                              backgroundColor: v.localService
+                                ? 'var(--rawi-accent-tint)'
+                                : 'var(--rawi-warning-bg)',
+                              color: v.localService
+                                ? 'var(--rawi-primary)'
+                                : 'var(--rawi-warning)',
+                            }}
+                          >
+                            {v.localService ? 'محلي' : 'شبكة'}
+                          </span>
+                        )}
+                        <span
+                          className="font-mono-ltr text-[11px]"
+                          style={{ color: 'var(--rawi-text-soft)' }}
+                          translate="no"
+                        >
+                          {v.lang}
+                        </span>
                       </span>
                     </button>
                   );
