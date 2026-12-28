@@ -8,6 +8,56 @@ export type ReaderFontFamily = 'naskh' | 'amiri' | 'cairo' | 'system';
 export type PauseProfile = 'calm' | 'natural' | 'brisk';
 export type BookmarkColor = 'teal' | 'amber' | 'rose' | 'slate';
 
+export type AudioEngineId = 'system' | 'neural_local' | 'cloud_byok';
+export type CloudProviderPreset = 'openai' | 'elevenlabs' | 'custom';
+export type NeuralPackStatus = 'not_installed' | 'ready' | 'needs_setup';
+
+export interface CloudTtsConfig {
+  preset: CloudProviderPreset;
+  baseUrl: string;
+  modelId: string;
+  voiceId: string;
+}
+
+export const DEFAULT_CLOUD_CONFIG: CloudTtsConfig = {
+  preset: 'openai',
+  baseUrl: 'https://api.openai.com',
+  modelId: 'tts-1',
+  voiceId: 'alloy',
+};
+
+export interface NeuralVoicePack {
+  id: string;
+  name: string;
+  lang: string;
+  format: 'piper_onnx' | 'sherpa_onnx';
+  sizeBytes: number;
+  sha256?: string;
+  source: 'local_import' | 'catalog';
+  localPath?: string;
+  installedAt: number;
+  hasTokensOrConfig: boolean;
+}
+
+export interface NeuralCatalogEntry {
+  id: string;
+  name: string;
+  lang: string;
+  format: 'piper_onnx' | 'sherpa_onnx';
+  sizeBytes: number;
+  downloadUrl: string;
+  sha256?: string;
+  description?: string;
+}
+
+export interface CloudAudioCacheRecord {
+  key: string;
+  blob: Blob;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
 export type TabId = 'library' | 'reader' | 'listening' | 'bookmarks';
 
 export type SettingsSubPage =
@@ -98,6 +148,13 @@ export interface AppSettings {
   stripTatweelForTts: boolean;
   stripDiacriticsForTts: boolean;
   autoScrollReader: boolean;
+  /** Unified 3-engine audio architecture */
+  audioEngine: AudioEngineId;
+  enableEngineFallback: boolean;
+  cloudConfig: CloudTtsConfig;
+  activeNeuralPackId: string;
+  neuralCatalogUrl: string;
+  neuralStripDiacritics: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -115,6 +172,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   stripTatweelForTts: true,
   stripDiacriticsForTts: false,
   autoScrollReader: true,
+  audioEngine: 'system',
+  enableEngineFallback: true,
+  cloudConfig: { ...DEFAULT_CLOUD_CONFIG },
+  activeNeuralPackId: '',
+  neuralCatalogUrl: '',
+  neuralStripDiacritics: false,
 };
 
 export interface SpeechChunk {
@@ -147,6 +210,8 @@ export interface PlaybackSnapshot {
   status: PlaybackStatus;
   bookId: string | null;
   mode: 'tts' | 'audio';
+  activeEngine: AudioEngineId;
+  fallbackNotice: string | null;
   chapterIndex: number;
   chunkIndex: number;
   /** Word range inside the current chunk's verbatim text */
@@ -165,7 +230,7 @@ export interface PlaybackSnapshot {
 
 export interface LibraryExportPayload {
   app: 'RAWI';
-  version: '1.0.0' | '1.1.0';
+  version: '1.0.0' | '1.1.0' | '2.0.0';
   exportedAt: number;
   books: Book[];
   chapters: Chapter[];

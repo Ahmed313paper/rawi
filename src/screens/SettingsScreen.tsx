@@ -8,12 +8,18 @@ import {
   Mic,
   Palette,
   Play,
+  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { CloudByokPanel } from '../components/CloudByokPanel';
+import { NeuralPackPanel } from '../components/NeuralPackPanel';
 import type {
   AppSettings,
+  AudioEngineId,
+  NeuralPackStatus,
+  NeuralVoicePack,
   PauseProfile,
   ReaderFontFamily,
   ReaderPaperMode,
@@ -27,6 +33,13 @@ import {
   exportLibraryJson,
   importLibraryJson,
 } from '../lib/db/database';
+import {
+  computeNeuralPackStatus,
+  getNeuralRuntimeInfo,
+  getNeuralStatusLabel,
+  listInstalledNeuralPacks,
+  type NeuralRuntimeInfo,
+} from '../lib/tts/neuralPackManager';
 import {
   formatBytes,
   formatRate,
@@ -43,6 +56,7 @@ interface SettingsScreenProps {
   onCloseSettings: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onPreviewVoice: (sampleText: string) => void;
+  onRefreshVoices: () => Promise<void>;
   onOpenNativeTtsSettings: () => void;
   supportsNativeTtsSettings: boolean;
   onReplaySplash: () => void;
@@ -61,6 +75,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onCloseSettings,
   onUpdateSettings,
   onPreviewVoice,
+  onRefreshVoices,
   onOpenNativeTtsSettings,
   supportsNativeTtsSettings,
   onReplaySplash,
@@ -71,10 +86,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     usageBytes: number;
     quotaBytes: number;
     audioBytes: number;
+    cloudCacheBytes: number;
+    neuralPacksBytes: number;
     bookCount: number;
   } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const jsonInputRef = useRef<HTMLInputElement>(null);
+
+  // Neural packs & runtime state
+  const [neuralPacks, setNeuralPacks] = useState<NeuralVoicePack[]>([]);
+  const [neuralRuntime, setNeuralRuntime] = useState<NeuralRuntimeInfo | null>(null);
+
+  const neuralStatus: NeuralPackStatus = computeNeuralPackStatus(
+    neuralPacks,
+    settings.activeNeuralPackId,
+    Boolean(neuralRuntime?.available),
+  );
+
+  useEffect(() => {
+    void Promise.all([listInstalledNeuralPacks(), getNeuralRuntimeInfo()]).then(
+      ([packs, runtime]) => {
+        setNeuralPacks(packs);
+        setNeuralRuntime(runtime);
+      },
+    );
+  }, [subPage]);
 
   useEffect(() => {
     if (subPage === 'data') {
@@ -90,7 +126,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       : subPage === 'voice'
       ? 'الصوت وفواصل التنفّس'
       : subPage === 'neural'
-      ? 'الأصوات العصبية المتقدّمة'
+      ? 'الأصوات العصبية المحلّية'
       : subPage === 'data'
       ? 'البيانات والنسخ الاحتياطي'
       : subPage === 'about'
@@ -147,6 +183,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     title: string;
     subtitle: string;
     Icon: React.FC<{ size?: number }>;
+    badge?: string;
   }> = [
     {
       id: 'appearance',
@@ -157,14 +194,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     {
       id: 'voice',
       title: 'الصوت وفواصل التنفّس',
-      subtitle: 'اختيار الصوت، السرعة، النبرة، والوقفات',
+      subtitle: 'مصدر الصوت، السرعة، النبرة، والوقفات',
       Icon: Mic,
     },
     {
       id: 'neural',
-      title: 'الأصوات العصبية المتقدّمة (قريباً)',
-      subtitle: 'خارطة الطريق للأصوات المحلية',
+      title: 'الأصوات العصبية المحلّية',
+      subtitle: 'تحميل وإدارة حزم الأصوات أوفلاين',
       Icon: Sparkles,
+      badge: getNeuralStatusLabel(neuralStatus),
     },
     {
       id: 'data',
@@ -175,7 +213,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     {
       id: 'about',
       title: 'عن التطبيق والخصوصية',
-      subtitle: 'راوي v1.1.0 · MIRVA / ميرفا',
+      subtitle: 'راوي MIRVA • v2.0.0 / ميرفا',
       Icon: Info,
     },
   ];
@@ -208,41 +246,125 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
       <main className="rawi-scroll min-h-0 flex-1 overflow-y-auto overflow-x-clip">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-5 pb-12">
-          {/* Root Menu */}
+          {/* Root Menu with RAWI Hero Card */}
           {subPage === null && (
-            <div
-              className="divide-y rounded-3xl px-2"
-              style={{ backgroundColor: 'var(--rawi-surface)' }}
-            >
-              {menuRows.map(({ id, title, subtitle, Icon }) => (
+            <div className="flex flex-col gap-4">
+              {/* Calm RAWI Hero Card */}
+              <div
+                className="flex items-center gap-3.5 rounded-2xl p-4"
+                style={{
+                  backgroundColor: 'var(--rawi-surface)',
+                  border: '1px solid var(--rawi-border)',
+                }}
+              >
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => onSetSubPage(id)}
-                  className="flex min-h-[66px] w-full items-center gap-3.5 px-2.5 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)] rounded-2xl"
-                  style={{ borderColor: 'var(--rawi-border)' }}
+                  onClick={onReplaySplash}
+                  aria-label="تشغيل مقدّمة راوي"
+                  className="shrink-0 rounded-2xl transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rawi-primary)]"
                 >
-                  <div
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                    style={{
-                      backgroundColor: 'var(--rawi-accent-tint)',
-                      color: 'var(--rawi-primary)',
-                    }}
-                  >
-                    <Icon size={18} />
-                  </div>
+                  <RawiLogo size={52} variant="static" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSetSubPage('about')}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-right"
+                >
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold">{title}</p>
+                    <p className="text-base font-bold leading-tight">راوي</p>
                     <p
                       className="mt-0.5 truncate text-xs"
                       style={{ color: 'var(--rawi-text-muted)' }}
                     >
-                      {subtitle}
+                      قارئك الصوتي المحلي · أوفلاين وأونلاين اختياري
                     </p>
+                    <div
+                      dir="ltr"
+                      translate="no"
+                      className="mt-2 flex flex-wrap items-center gap-1.5"
+                    >
+                      <span
+                        className="font-mono-ltr rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                        style={{
+                          backgroundColor: '#7BC9C9',
+                          color: '#0B1B1B',
+                        }}
+                      >
+                        RAWI v2.0.0
+                      </span>
+                      <span
+                        className="font-mono-ltr rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--rawi-surface-2)',
+                          color: 'var(--rawi-text-muted)',
+                        }}
+                      >
+                        MIRVA · ميرفا
+                      </span>
+                    </div>
                   </div>
-                  <ChevronLeft size={18} style={{ color: 'var(--rawi-text-soft)' }} />
+                  <ChevronLeft
+                    size={18}
+                    className="shrink-0"
+                    style={{ color: 'var(--rawi-text-soft)' }}
+                  />
                 </button>
-              ))}
+              </div>
+
+              <div
+                className="divide-y rounded-3xl px-2"
+                style={{ backgroundColor: 'var(--rawi-surface)' }}
+              >
+                {menuRows.map(({ id, title, subtitle, Icon, badge }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => onSetSubPage(id)}
+                    className="flex min-h-[66px] w-full items-center gap-3.5 rounded-2xl px-2.5 py-3 text-right transition-colors hover:bg-[var(--rawi-surface-2)]"
+                    style={{ borderColor: 'var(--rawi-border)' }}
+                  >
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{
+                        backgroundColor: 'var(--rawi-accent-tint)',
+                        color: 'var(--rawi-primary)',
+                      }}
+                    >
+                      <Icon size={18} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold">{title}</p>
+                        {badge && (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                            style={{
+                              backgroundColor:
+                                neuralStatus === 'ready'
+                                  ? 'var(--rawi-accent-tint)'
+                                  : 'var(--rawi-surface-2)',
+                              color:
+                                neuralStatus === 'ready'
+                                  ? 'var(--rawi-primary)'
+                                  : 'var(--rawi-text-muted)',
+                            }}
+                          >
+                            {badge}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className="mt-0.5 truncate text-xs"
+                        style={{ color: 'var(--rawi-text-muted)' }}
+                      >
+                        {subtitle}
+                      </p>
+                    </div>
+                    <ChevronLeft size={18} style={{ color: 'var(--rawi-text-soft)' }} />
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -374,18 +496,156 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           {/* Voice & Breathing Pauses */}
           {subPage === 'voice' && (
             <div className="flex flex-col gap-5">
+              {/* Unified 3-Engine Selector */}
+              <section
+                className="flex flex-col gap-2.5 rounded-3xl p-5"
+                style={{ backgroundColor: 'var(--rawi-surface)' }}
+              >
+                <h2 className="text-sm font-bold">مصدر الصوت</h2>
+                <div className="flex flex-col gap-2">
+                  {(
+                    [
+                      {
+                        id: 'system' as AudioEngineId,
+                        title: 'صوت الجهاز (محلي · افتراضي)',
+                        subtitle: 'يعمل مباشرة بدون إنترنت · تظليل دقيق للكلمات',
+                      },
+                      {
+                        id: 'neural_local' as AudioEngineId,
+                        title: 'صوت عصبي محلي (أوفلاين)',
+                        subtitle:
+                          neuralStatus === 'ready'
+                            ? 'الحزمة جاهزة للتشغيل دون إنترنت'
+                            : 'جودة أنعم بعد تحميل الحزمة — اضغط لإدارة الحزم',
+                      },
+                      {
+                        id: 'cloud_byok' as AudioEngineId,
+                        title: 'راوٍ سحابي (أونلاين · BYOK)',
+                        subtitle: 'يحتاج إنترنت ومفتاح API خاص بك',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const active = settings.audioEngine === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          void onUpdateSettings({ audioEngine: opt.id });
+                          if (opt.id === 'neural_local' && neuralPacks.length === 0) {
+                            onSetSubPage('neural');
+                          }
+                        }}
+                        className="flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-right transition-colors"
+                        style={{
+                          backgroundColor: active
+                            ? 'var(--rawi-accent-tint)'
+                            : 'var(--rawi-surface-2)',
+                          border: active
+                            ? '1px solid var(--rawi-primary)'
+                            : '1px solid transparent',
+                        }}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className="text-sm font-bold"
+                            style={{
+                              color: active
+                                ? 'var(--rawi-primary)'
+                                : 'var(--rawi-text)',
+                            }}
+                          >
+                            {opt.title}
+                          </p>
+                          <p
+                            className="mt-0.5 text-xs"
+                            style={{ color: 'var(--rawi-text-muted)' }}
+                          >
+                            {opt.subtitle}
+                          </p>
+                        </div>
+                        {opt.id === 'neural_local' && (
+                          <span
+                            className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold"
+                            style={{
+                              backgroundColor: 'var(--rawi-surface)',
+                              color: 'var(--rawi-text-muted)',
+                            }}
+                          >
+                            {getNeuralStatusLabel(neuralStatus)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Fallback Chain toggle */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onUpdateSettings({
+                      enableEngineFallback: !settings.enableEngineFallback,
+                    })
+                  }
+                  className="mt-1 flex min-h-[46px] items-center justify-between gap-3 border-t pt-3 text-right"
+                  style={{ borderColor: 'var(--rawi-border)' }}
+                >
+                  <div>
+                    <p className="text-xs font-bold">التحويل التلقائي عند التعذّر</p>
+                    <p className="text-[11px]" style={{ color: 'var(--rawi-text-muted)' }}>
+                      ينتقل مؤقتاً لصوت الجهاز عند انقطاع الشبكة أو نفاد الحصة
+                    </p>
+                  </div>
+                  <span
+                    className="text-xs font-bold"
+                    style={{
+                      color: settings.enableEngineFallback
+                        ? 'var(--rawi-primary)'
+                        : 'var(--rawi-text-soft)',
+                    }}
+                  >
+                    {settings.enableEngineFallback ? 'مفعّل' : 'متوقف'}
+                  </span>
+                </button>
+              </section>
+
+              {/* Engine 3: Cloud BYOK Collapsible Panel */}
+              {settings.audioEngine === 'cloud_byok' && (
+                <CloudByokPanel
+                  settings={settings}
+                  sampleText={SAMPLE_ARABIC}
+                  onUpdateSettings={onUpdateSettings}
+                  onNotify={onNotify}
+                />
+              )}
+
               <section
                 className="flex flex-col gap-4 rounded-3xl p-5"
                 style={{ backgroundColor: 'var(--rawi-surface)' }}
               >
                 <div>
-                  <label
-                    htmlFor="rawi-settings-voice"
-                    className="mb-2 block text-xs font-semibold"
-                    style={{ color: 'var(--rawi-text-soft)' }}
-                  >
-                    الصوت المستخدم
-                  </label>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="rawi-settings-voice"
+                      className="block text-xs font-semibold"
+                      style={{ color: 'var(--rawi-text-soft)' }}
+                    >
+                      صوت الجهاز المستخدم
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void onRefreshVoices()}
+                      className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: 'var(--rawi-surface-2)',
+                        color: 'var(--rawi-primary)',
+                      }}
+                    >
+                      <RefreshCw size={12} />
+                      <span>تحديث قائمة الأصوات</span>
+                    </button>
+                  </div>
                   <select
                     id="rawi-settings-voice"
                     value={settings.ttsVoiceName}
@@ -608,7 +868,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   }}
                 >
                   <Mic size={16} />
-                  <span>إعدادات أصوات النظام (تنزيل أصوات عربية دون إنترنت)</span>
+                  <span>فتح إعدادات أصوات الجهاز</span>
                 </button>
               ) : (
                 <p
@@ -625,43 +885,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
           )}
 
-          {/* Neural Voices Roadmap */}
+          {/* Neural Voice Pack Manager */}
           {subPage === 'neural' && (
-            <div
-              className="flex flex-col gap-3 rounded-3xl p-5"
-              style={{ backgroundColor: 'var(--rawi-surface)' }}
-            >
-              <div className="flex items-center gap-3">
-                <div
-                  className="flex h-11 w-11 items-center justify-center rounded-2xl"
-                  style={{
-                    backgroundColor: 'var(--rawi-accent-tint)',
-                    color: 'var(--rawi-primary)',
-                  }}
-                >
-                  <Sparkles size={20} />
-                </div>
-                <div>
-                  <h2 className="text-base font-bold">قريباً في الإصدار 2.0</h2>
-                  <p className="text-xs" style={{ color: 'var(--rawi-text-muted)' }}>
-                    حِزم أصوات عصبية محلية دون اتصال
-                  </p>
-                </div>
-              </div>
-              <p className="text-sm leading-relaxed" style={{ color: 'var(--rawi-text-muted)' }}>
-                نخطط في إصدار مستقل لاحق (
-                <span dir="ltr" translate="no" className="font-mono-ltr">
-                  v2.0
-                </span>
-                ) لدعم حِزم أصوات عربية عصبية اختيارية مضغوطة تعمل بالكامل على
-                الجهاز (مثل{' '}
-                <span dir="ltr" translate="no" className="font-mono-ltr">
-                  Piper / ONNX
-                </span>
-                )، دون أي رفع لنصوصك أو اعتماد على خوادم خارجية. لا توجد ملفات
-                للتنزيل في الإصدار الحالي.
-              </p>
-            </div>
+            <NeuralPackPanel
+              settings={settings}
+              packs={neuralPacks}
+              runtime={neuralRuntime}
+              onPacksChanged={async () => {
+                const updated = await listInstalledNeuralPacks();
+                setNeuralPacks(updated);
+              }}
+              onUpdateSettings={onUpdateSettings}
+              onNotify={onNotify}
+            />
           )}
 
           {/* Data & Backup */}
@@ -701,10 +937,32 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   style={{ borderColor: 'var(--rawi-border)' }}
                 >
                   <span style={{ color: 'var(--rawi-text-muted)' }}>
-                    ملفات الصوت
+                    ملفات الصوت المستوردة
                   </span>
                   <span className="font-mono-ltr font-semibold">
                     {storageInfo ? formatBytes(storageInfo.audioBytes) : '—'}
+                  </span>
+                </div>
+                <div
+                  className="flex items-center justify-between py-3.5 text-sm"
+                  style={{ borderColor: 'var(--rawi-border)' }}
+                >
+                  <span style={{ color: 'var(--rawi-text-muted)' }}>
+                    ذاكرة الصوت السحابي المؤقتة
+                  </span>
+                  <span className="font-mono-ltr font-semibold">
+                    {storageInfo ? formatBytes(storageInfo.cloudCacheBytes) : '—'}
+                  </span>
+                </div>
+                <div
+                  className="flex items-center justify-between py-3.5 text-sm"
+                  style={{ borderColor: 'var(--rawi-border)' }}
+                >
+                  <span style={{ color: 'var(--rawi-text-muted)' }}>
+                    حزم الأصوات العصبية
+                  </span>
+                  <span className="font-mono-ltr font-semibold">
+                    {storageInfo ? formatBytes(storageInfo.neuralPacksBytes) : '—'}
                   </span>
                 </div>
               </section>
@@ -822,7 +1080,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
               <div className="flex items-center gap-2 text-xs font-semibold">
                 <span className="font-mono-ltr" translate="no">
-                  v1.1.0
+                  v2.0.0
                 </span>
                 <span aria-hidden="true">·</span>
                 <span
@@ -847,10 +1105,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 style={{ color: 'var(--rawi-text-muted)' }}
               >
                 <MirvaLeafMark size={17} />
-                <span dir="ltr" translate="no" className="tracking-[0.14em]">
-                  MIRVA
+                <span>راوي</span>
+                <span dir="ltr" translate="no" className="font-mono-ltr">
+                  MIRVA • v2.0.0
                 </span>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true">/</span>
                 <span>ميرفا</span>
               </div>
             </div>

@@ -304,8 +304,15 @@ public class RawiTtsPlugin extends Plugin implements TextToSpeech.OnInitListener
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
             call.resolve();
-        } catch (Exception e) {
-            call.reject("Unable to open system TTS settings: " + e.getMessage());
+        } catch (Exception primaryError) {
+            try {
+                Intent fallback = new Intent(android.provider.Settings.ACTION_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(fallback);
+                call.resolve();
+            } catch (Exception fallbackError) {
+                call.reject("Unable to open system TTS settings: " + fallbackError.getMessage());
+            }
         }
     }
 

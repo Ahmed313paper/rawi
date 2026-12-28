@@ -163,6 +163,9 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    playbackController.setFallbackListener((msg) => {
+      if (active) notify(msg);
+    });
     const unsub = playbackController.subscribe((snap) => {
       if (!active) return;
       setSnapshot(snap);
@@ -480,6 +483,12 @@ export default function App() {
               settings.ttsPitch,
             )
           }
+          onRefreshVoices={async () => {
+            const refreshed = await playbackController.getVoices();
+            setVoices(refreshed);
+            setVoicesLoaded(true);
+            notify(`تم تحديث قائمة الأصوات (${refreshed.length}).`);
+          }}
           onReplaySplash={replaySplash}
           onOpenNativeTtsSettings={() => {
             const adapter = playbackController.getAdapter();

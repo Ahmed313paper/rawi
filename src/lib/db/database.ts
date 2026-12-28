@@ -1,12 +1,15 @@
 import Dexie, { type Table } from 'dexie';
 import {
+  DEFAULT_CLOUD_CONFIG,
   DEFAULT_SETTINGS,
   type AppSettings,
   type AudioBlobRecord,
   type Book,
   type Bookmark,
   type Chapter,
+  type CloudAudioCacheRecord,
   type LibraryExportPayload,
+  type NeuralVoicePack,
   type ReadingProgress,
 } from '../../types/rawi';
 
@@ -17,6 +20,8 @@ export class RawiDatabase extends Dexie {
   bookmarks!: Table<Bookmark, string>;
   progress!: Table<ReadingProgress, string>;
   settings!: Table<AppSettings, string>;
+  cloudAudioCache!: Table<CloudAudioCacheRecord, string>;
+  neuralVoicePacks!: Table<NeuralVoicePack, string>;
 
   constructor() {
     super('rawi_db');
@@ -28,6 +33,16 @@ export class RawiDatabase extends Dexie {
       progress: 'bookId, updatedAt',
       settings: 'id',
     });
+    this.version(2).stores({
+      books: 'id, kind, language, createdAt, lastOpenedAt',
+      chapters: 'id, bookId, index, [bookId+index]',
+      audioBlobs: 'bookId',
+      bookmarks: 'id, bookId, chapterIndex, createdAt, color',
+      progress: 'bookId, updatedAt',
+      settings: 'id',
+      cloudAudioCache: 'key, createdAt',
+      neuralVoicePacks: 'id, lang, format, installedAt',
+    });
   }
 }
 
@@ -36,15 +51,32 @@ export const db = new RawiDatabase();
 export async function loadSettings(): Promise<AppSettings> {
   const existing = await db.settings.get('default');
   if (existing) {
-    return { ...DEFAULT_SETTINGS, ...existing, id: 'default' };
+    return {
+      ...DEFAULT_SETTINGS,
+      ...existing,
+      cloudConfig: {
+        ...DEFAULT_CLOUD_CONFIG,
+        ...(existing.cloudConfig || {}),
+      },
+      id: 'default',
+    };
   }
   await db.settings.put(DEFAULT_SETTINGS);
-  return { ...DEFAULT_SETTINGS };
+  return { ...DEFAULT_SETTINGS, cloudConfig: { ...DEFAULT_CLOUD_CONFIG } };
 }
 
 export async function saveSettings(next: Partial<AppSettings>): Promise<AppSettings> {
   const current = await loadSettings();
-  const merged: AppSettings = { ...current, ...next, id: 'default' };
+  const merged: AppSettings = {
+    ...current,
+    ...next,
+    cloudConfig: {
+      ...DEFAULT_CLOUD_CONFIG,
+      ...current.cloudConfig,
+      ...(next.cloudConfig || {}),
+    },
+    id: 'default',
+  };
   await db.settings.put(merged);
   try {
     localStorage.setItem('rawi_theme_hint', merged.theme);
@@ -127,15 +159,25 @@ export async function exportLibraryJson(): Promise<string> {
     loadSettings(),
   ]);
 
+  // Explicitly strip any unexpected secret/apiKey fields from exported settings
+  const sanitizedSettings = { ...settings } as Record<string, unknown>;
+  delete sanitizedSettings.apiKey;
+  delete sanitizedSettings.cloudApiKey;
+  if (sanitizedSettings.cloudConfig && typeof sanitizedSettings.cloudConfig === 'object') {
+    const cleanCloud = { ...(sanitizedSettings.cloudConfig as Record<string, unknown>) };
+    delete cleanCloud.apiKey;
+    sanitizedSettings.cloudConfig = cleanCloud;
+  }
+
   const payload: LibraryExportPayload = {
     app: 'RAWI',
-    version: '1.1.0',
+    version: '2.0.0',
     exportedAt: Date.now(),
     books,
     chapters,
     bookmarks,
     progress,
-    settings,
+    settings: sanitizedSettings as unknown as AppSettings,
   };
 
   return JSON.stringify(payload, null, 2);
@@ -189,19 +231,38 @@ export async function clearAllRawiData(): Promise<void> {
   );
 }
 
+export async function getCloudCacheStats(): Promise<{
+  bytes: number;
+  count: number;
+}> {
+  const rows = await db.cloudAudioCache.toArray();
+  const bytes = rows.reduce((acc, r) => acc + (r.sizeBytes || r.blob?.size || 0), 0);
+  return { bytes, count: rows.length };
+}
+
+export async function clearCloudAudioCache(): Promise<void> {
+  await db.cloudAudioCache.clear();
+}
+
 export async function estimateStorageUsage(): Promise<{
   usageBytes: number;
   quotaBytes: number;
   audioBytes: number;
+  cloudCacheBytes: number;
+  neuralPacksBytes: number;
   bookCount: number;
 }> {
-  const [bookCount, audioRows] = await Promise.all([
+  const [bookCount, audioRows, cloudRows, packRows] = await Promise.all([
     db.books.count(),
     db.audioBlobs.toArray(),
+    db.cloudAudioCache.toArray(),
+    db.neuralVoicePacks.toArray(),
   ]);
   const audioBytes = audioRows.reduce((acc, row) => acc + (row.blob?.size || 0), 0);
+  const cloudCacheBytes = cloudRows.reduce((acc, row) => acc + (row.sizeBytes || row.blob?.size || 0), 0);
+  const neuralPacksBytes = packRows.reduce((acc, row) => acc + (row.sizeBytes || 0), 0);
 
-  let usageBytes = audioBytes;
+  let usageBytes = audioBytes + cloudCacheBytes + neuralPacksBytes;
   let quotaBytes = 0;
 
   if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
@@ -214,5 +275,5 @@ export async function estimateStorageUsage(): Promise<{
     }
   }
 
-  return { usageBytes, quotaBytes, audioBytes, bookCount };
+  return { usageBytes, quotaBytes, audioBytes, cloudCacheBytes, neuralPacksBytes, bookCount };
 }

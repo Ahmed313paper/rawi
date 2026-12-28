@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   AudioCue,
+  AudioEngineId,
   Book,
   Chapter,
   PlaybackSnapshot,
@@ -9,6 +10,15 @@ import type {
 } from '../../types/rawi';
 import { db, saveProgress } from '../db/database';
 import { isArabicChunk } from '../text/direction';
+import {
+  estimateWordHighlightRange,
+  getFallbackToastMessage,
+  processBreathMarkers,
+  resolveFallbackOrder,
+  type EngineErrorReason,
+} from './audioEngine';
+import { CloudTtsError, synthesizeCloudAudio } from './cloudTtsClient';
+import { getCloudApiKey, hasCloudApiKey } from './secretStore';
 import {
   chunkChapterParagraphs,
   mapSpokenRangeToVerbatim,
@@ -25,6 +35,8 @@ const INITIAL_SNAPSHOT: PlaybackSnapshot = {
   status: 'idle',
   bookId: null,
   mode: 'tts',
+  activeEngine: 'system',
+  fallbackNotice: null,
   chapterIndex: 0,
   chunkIndex: 0,
   wordRange: null,
@@ -56,7 +68,20 @@ export class PlaybackController {
 
   private audioEl: HTMLAudioElement | null = null;
   private audioObjectUrl: string | null = null;
+  private cloudAudioEl: HTMLAudioElement | null = null;
+  private cloudAudioObjectUrl: string | null = null;
+  private cloudAbortController: AbortController | null = null;
   private lastSavedAudioSec = -1;
+  private fallbackListener: ((msg: string) => void) | null = null;
+
+  setFallbackListener(listener: ((msg: string) => void) | null): void {
+    this.fallbackListener = listener;
+  }
+
+  private emitFallbackNotice(msg: string): void {
+    this.update({ fallbackNotice: msg });
+    this.fallbackListener?.(msg);
+  }
 
   constructor(adapter?: TtsAdapter) {
     this.adapter = adapter || createDefaultTtsAdapter();
@@ -172,8 +197,12 @@ export class PlaybackController {
     if (this.audioEl) {
       this.audioEl.playbackRate = Math.max(0.6, Math.min(2.0, settings.ttsRate));
     }
+    if (this.cloudAudioEl) {
+      this.cloudAudioEl.playbackRate = Math.max(0.6, Math.min(2.0, settings.ttsRate));
+    }
 
     this.update({
+      activeEngine: settings.audioEngine,
       rate: settings.ttsRate,
       pitch: settings.ttsPitch,
     });
@@ -354,16 +383,153 @@ export class PlaybackController {
     if (!this.book || !this.settings) return;
     this.utteranceGen += 1;
     const token = this.utteranceGen;
-    const preferredLang: 'ar' | 'en' = isArabicChunk(chunk.spokenText) ? 'ar' : 'en';
+    this.disposeCloudAudio();
+
+    const preparedText = processBreathMarkers(
+      chunk.spokenText,
+      this.settings.pauseProfile,
+    );
+    const preferredLang: 'ar' | 'en' = isArabicChunk(preparedText) ? 'ar' : 'en';
+    const preferredEngine: AudioEngineId = this.settings.audioEngine || 'system';
+
+    const order = this.settings.enableEngineFallback
+      ? resolveFallbackOrder(preferredEngine, {
+          system: true,
+          neural_local: false, // native ONNX/Piper runtime reports honest availability
+          cloud_byok: hasCloudApiKey(),
+        })
+      : [preferredEngine];
+
+    const chosenEngine = order[0] || 'system';
+
+    if (chosenEngine !== preferredEngine) {
+      const reason: EngineErrorReason =
+        preferredEngine === 'cloud_byok' ? 'unauthorized' : 'neural_unavailable';
+      const msg = getFallbackToastMessage(preferredEngine, chosenEngine, reason);
+      this.emitFallbackNotice(msg);
+    }
+
+    this.update({ activeEngine: chosenEngine });
+
+    if (chosenEngine === 'cloud_byok') {
+      void this.speakWithCloud(chunk, preparedText, token);
+      return;
+    }
+
+    if (chosenEngine === 'neural_local') {
+      this.update({
+        status: 'error',
+        wordRange: null,
+        errorMessage:
+          'الحزمة العصبية المحلّية غير جاهزة للتشغيل على هذا الجهاز حالياً.',
+      });
+      return;
+    }
 
     this.adapter.speak({
-      text: chunk.spokenText,
+      text: preparedText,
       lang: preferredLang,
       voiceName: this.settings.ttsVoiceName || undefined,
       rate: this.snapshot.rate,
       pitch: this.snapshot.pitch,
       token,
     });
+  }
+
+  private async speakWithCloud(
+    chunk: SpeechChunk,
+    preparedText: string,
+    token: number,
+  ): Promise<void> {
+    if (!this.settings) return;
+    const apiKey = getCloudApiKey();
+    const controller = new AbortController();
+    this.cloudAbortController = controller;
+    this.update({ status: 'loading', errorMessage: null });
+
+    try {
+      const { blob } = await synthesizeCloudAudio({
+        config: this.settings.cloudConfig,
+        apiKey,
+        text: preparedText,
+        rate: this.snapshot.rate,
+        signal: controller.signal,
+      });
+
+      if (token !== this.utteranceGen) return;
+
+      const url = URL.createObjectURL(blob);
+      this.cloudAudioObjectUrl = url;
+      const audio = new Audio(url);
+      this.cloudAudioEl = audio;
+      audio.playbackRate = Math.max(0.6, Math.min(2.0, this.snapshot.rate));
+
+      audio.addEventListener('timeupdate', () => {
+        if (token !== this.utteranceGen) return;
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        if (dur > 0) {
+          const est = estimateWordHighlightRange(chunk.text, audio.currentTime / dur);
+          this.update({ wordRange: est, supportsWordBoundary: false });
+        }
+      });
+
+      audio.addEventListener('ended', () => {
+        if (token !== this.utteranceGen) return;
+        this.disposeCloudAudio();
+        if (this.snapshot.status === 'playing') {
+          this.scheduleNextChunkAfterPause();
+        }
+      });
+
+      audio.addEventListener('error', () => {
+        if (token !== this.utteranceGen) return;
+        this.disposeCloudAudio();
+        if (this.settings?.enableEngineFallback) {
+          this.emitFallbackNotice(
+            getFallbackToastMessage('cloud_byok', 'system', 'unknown'),
+          );
+          this.update({ activeEngine: 'system', status: 'playing' });
+          this.adapter.speak({
+            text: preparedText,
+            lang: isArabicChunk(preparedText) ? 'ar' : 'en',
+            voiceName: this.settings.ttsVoiceName || undefined,
+            rate: this.snapshot.rate,
+            pitch: this.snapshot.pitch,
+            token,
+          });
+        } else {
+          this.update({
+            status: 'error',
+            errorMessage: 'تعذّر تشغيل المقطع الصوتي السحابي.',
+          });
+        }
+      });
+
+      await audio.play();
+      if (token !== this.utteranceGen) return;
+      this.update({ status: 'playing', errorMessage: null });
+    } catch (err) {
+      if (token !== this.utteranceGen) return;
+      const reason: EngineErrorReason =
+        err instanceof CloudTtsError ? err.reason : 'unknown';
+      const msg =
+        err instanceof Error ? err.message : 'تعذّر تشغيل الراوي السحابي.';
+
+      if (this.settings.enableEngineFallback) {
+        this.emitFallbackNotice(getFallbackToastMessage('cloud_byok', 'system', reason));
+        this.update({ activeEngine: 'system', status: 'playing', errorMessage: null });
+        this.adapter.speak({
+          text: preparedText,
+          lang: isArabicChunk(preparedText) ? 'ar' : 'en',
+          voiceName: this.settings.ttsVoiceName || undefined,
+          rate: this.snapshot.rate,
+          pitch: this.snapshot.pitch,
+          token,
+        });
+      } else {
+        this.update({ status: 'error', wordRange: null, errorMessage: msg });
+      }
+    }
   }
 
   private scheduleNextChunkAfterPause(): void {
@@ -418,6 +584,7 @@ export class PlaybackController {
   pause(): void {
     this.utteranceGen += 1;
     this.clearTimers();
+    this.disposeCloudAudio();
     if (this.snapshot.mode === 'audio') {
       this.audioEl?.pause();
     } else {
@@ -438,6 +605,7 @@ export class PlaybackController {
   stop(): void {
     this.utteranceGen += 1;
     this.clearTimers();
+    this.disposeCloudAudio();
     this.adapter.stop();
     if (this.audioEl) {
       this.audioEl.pause();
@@ -649,6 +817,22 @@ export class PlaybackController {
     });
   }
 
+  private disposeCloudAudio(): void {
+    if (this.cloudAbortController) {
+      this.cloudAbortController.abort();
+      this.cloudAbortController = null;
+    }
+    if (this.cloudAudioEl) {
+      this.cloudAudioEl.pause();
+      this.cloudAudioEl.src = '';
+      this.cloudAudioEl = null;
+    }
+    if (this.cloudAudioObjectUrl) {
+      URL.revokeObjectURL(this.cloudAudioObjectUrl);
+      this.cloudAudioObjectUrl = null;
+    }
+  }
+
   dispose(): void {
     this.clearTimers();
     if (this.sleepIntervalId !== null) {
@@ -656,6 +840,7 @@ export class PlaybackController {
       this.sleepIntervalId = null;
     }
     this.disposeAudio();
+    this.disposeCloudAudio();
     this.adapter.dispose();
   }
 }
