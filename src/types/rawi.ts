@@ -78,12 +78,14 @@ export interface CloudAudioCacheRecord {
   createdAt: number;
 }
 
-export type TabId = 'library' | 'reader' | 'listening' | 'bookmarks';
+export type TabId = 'library' | 'reader' | 'listening' | 'bookmarks' | 'settings';
+export type HighlightMode = 'word' | 'sentence';
 
 export type SettingsSubPage =
   | null
   | 'appearance'
   | 'voice'
+  | 'advanced'
   | 'neural'
   | 'data'
   | 'about';
@@ -182,6 +184,9 @@ export interface AppSettings {
   activeNeuralPackId: string;
   neuralCatalogUrl: string;
   neuralStripDiacritics: boolean;
+  /** v2.1.0 reading highlight & calibration */
+  highlightMode: HighlightMode;
+  syncOffsetSec: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -205,6 +210,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   activeNeuralPackId: '',
   neuralCatalogUrl: '',
   neuralStripDiacritics: false,
+  highlightMode: 'word',
+  syncOffsetSec: 0,
 };
 
 export interface SpeechChunk {

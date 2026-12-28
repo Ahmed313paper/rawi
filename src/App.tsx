@@ -24,6 +24,7 @@ import { seedDemoBookIfEmpty } from './lib/db/seed';
 import { createId } from './lib/text/direction';
 import { playbackController } from './lib/tts/playbackController';
 import type { TtsVoiceInfo } from './lib/tts/ttsAdapter';
+import { addMediaActionListener } from './lib/media/mediaService';
 import { SplashOverlay } from './components/SplashOverlay';
 import { BottomNav, RootHeader } from './components/AppShell';
 import { MiniPlayerBar } from './components/MiniPlayerBar';
@@ -71,6 +72,7 @@ export default function App() {
   const [addSheetOpen, setAddSheetOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
   const [aaOpen, setAaOpen] = useState(false);
+  const [miniPlayerDismissed, setMiniPlayerDismissed] = useState(false);
 
   const [currentBookId, setCurrentBookId] = useState<string | null>(null);
   const [readerChapterIdx, setReaderChapterIdx] = useState(0);
@@ -169,6 +171,25 @@ export default function App() {
     const unsub = playbackController.subscribe((snap) => {
       if (!active) return;
       setSnapshot(snap);
+      if (snap.status === 'playing' || snap.status === 'loading') {
+        setMiniPlayerDismissed(false);
+      }
+    });
+
+    // Bridge native lock-screen / notification / Bluetooth headset controls
+    let mediaHandle: { remove: () => Promise<void> } | null = null;
+    void addMediaActionListener((action) => {
+      if (!active) return;
+      if (action === 'play') playbackController.play();
+      else if (action === 'pause') playbackController.pause();
+      else if (action === 'next') playbackController.nextChunk();
+      else if (action === 'prev') playbackController.prevChunk();
+      else if (action === 'stop') {
+        playbackController.dismissSession();
+        setMiniPlayerDismissed(true);
+      }
+    }).then((h) => {
+      mediaHandle = h;
     });
 
     const boot = async () => {
@@ -199,6 +220,7 @@ export default function App() {
       return () => {
         active = false;
         unsub();
+        if (mediaHandle) void mediaHandle.remove();
         window.speechSynthesis.removeEventListener('voiceschanged', onVoices);
       };
     }
@@ -206,6 +228,7 @@ export default function App() {
     return () => {
       active = false;
       unsub();
+      if (mediaHandle) void mediaHandle.remove();
     };
   }, [reloadDatabaseState]);
 
@@ -345,6 +368,14 @@ export default function App() {
 
   const handleSelectTab = useCallback(
     (tab: TabId) => {
+      if (tab === 'settings') {
+        setPrevTabBeforeSettings(activeTab === 'settings' ? 'library' : activeTab);
+        setSettingsSubPage(null);
+        setSettingsOpen(true);
+        return;
+      }
+      setSettingsOpen(false);
+      setSettingsSubPage(null);
       if (tab === 'listening' && activeTab !== 'listening') {
         setPrevTabBeforeListening(activeTab);
         if (currentBook && snapshot.bookId !== currentBook.id) {
@@ -447,8 +478,9 @@ export default function App() {
     snapshot.chapterIndex === readerChapterIdx;
 
   const showMiniPlayer =
+    !miniPlayerDismissed &&
     activeTab !== 'listening' &&
-    !isSameAsReaderChapter &&
+    activeTab !== 'reader' &&
     Boolean(activePlaybackBook) &&
     (snapshot.status === 'playing' ||
       snapshot.status === 'paused' ||
@@ -464,59 +496,58 @@ export default function App() {
       )}
 
       {settingsOpen ? (
-        <SettingsScreen
-          settings={settings}
-          subPage={settingsSubPage}
-          voices={voices}
-          onSetSubPage={setSettingsSubPage}
-          onCloseSettings={() => {
-            setSettingsOpen(false);
-            setSettingsSubPage(null);
-            setActiveTab(prevTabBeforeSettings);
-          }}
-          onUpdateSettings={handleUpdateSettings}
-          onPreviewVoice={(sample) =>
-            playbackController.previewVoice(
-              sample,
-              settings.ttsVoiceName,
-              settings.ttsRate,
-              settings.ttsPitch,
-            )
-          }
-          onRefreshVoices={async () => {
-            const refreshed = await playbackController.getVoices();
-            setVoices(refreshed);
-            setVoicesLoaded(true);
-            notify(`تم تحديث قائمة الأصوات (${refreshed.length}).`);
-          }}
-          onReplaySplash={replaySplash}
-          onOpenNativeTtsSettings={() => {
-            const adapter = playbackController.getAdapter();
-            if (adapter.supportsNativeSettings() && adapter.openNativeSettings) {
-              void adapter.openNativeSettings().catch(() => {
-                notify('تعذّر فتح إعدادات النطق في النظام.');
-              });
-            } else {
-              notify('إعدادات محرّك النطق متاحة مباشرةً داخل تطبيق أندرويد.');
-            }
-          }}
-          supportsNativeTtsSettings={playbackController
-            .getAdapter()
-            .supportsNativeSettings()}
-          onDataChanged={reloadDatabaseState}
-          onNotify={notify}
-        />
+        <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <SettingsScreen
+              settings={settings}
+              subPage={settingsSubPage}
+              voices={voices}
+              onSetSubPage={setSettingsSubPage}
+              onCloseSettings={() => {
+                setSettingsOpen(false);
+                setSettingsSubPage(null);
+                setActiveTab(prevTabBeforeSettings);
+              }}
+              onUpdateSettings={handleUpdateSettings}
+              onPreviewVoice={(sample) =>
+                playbackController.previewVoice(
+                  sample,
+                  settings.ttsVoiceName,
+                  settings.ttsRate,
+                  settings.ttsPitch,
+                )
+              }
+              onRefreshVoices={async () => {
+                const refreshed = await playbackController.getVoices();
+                setVoices(refreshed);
+                setVoicesLoaded(true);
+                notify(`تم تحديث قائمة الأصوات (${refreshed.length}).`);
+              }}
+              onReplaySplash={replaySplash}
+              onOpenNativeTtsSettings={() => {
+                const adapter = playbackController.getAdapter();
+                if (adapter.supportsNativeSettings() && adapter.openNativeSettings) {
+                  void adapter.openNativeSettings().catch(() => {
+                    notify('تعذّر فتح إعدادات النطق في النظام.');
+                  });
+                } else {
+                  notify('إعدادات محرّك النطق متاحة مباشرةً داخل تطبيق أندرويد.');
+                }
+              }}
+              supportsNativeTtsSettings={playbackController
+                .getAdapter()
+                .supportsNativeSettings()}
+              onDataChanged={reloadDatabaseState}
+              onNotify={notify}
+            />
+          </div>
+          {settingsSubPage === null && (
+            <BottomNav activeTab="settings" onSelectTab={handleSelectTab} />
+          )}
+        </div>
       ) : (
         <>
-          {!isFocusedMode && (
-            <RootHeader
-              onOpenSettings={() => {
-                setPrevTabBeforeSettings(activeTab);
-                setSettingsSubPage(null);
-                setSettingsOpen(true);
-              }}
-            />
-          )}
+          {!isFocusedMode && <RootHeader />}
 
           <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {!ready ? (
@@ -642,6 +673,10 @@ export default function App() {
               chapter={activePlaybackChapter}
               snapshot={snapshot}
               onTogglePlay={() => playbackController.togglePlay()}
+              onDismiss={() => {
+                playbackController.dismissSession();
+                setMiniPlayerDismissed(true);
+              }}
               onOpenListening={() => {
                 setPrevTabBeforeListening(activeTab);
                 setActiveTab('listening');

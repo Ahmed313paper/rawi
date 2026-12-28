@@ -8,6 +8,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(RawiTtsPlugin.class);
         registerPlugin(NeuralTtsPlugin.class);
+        registerPlugin(DeviceFilesPlugin.class);
+        registerPlugin(RawiMediaPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

@@ -1,24 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Bookmark,
-  BookOpen,
-  Headphones,
-  Library,
-  Settings,
-} from 'lucide-react';
+import { BookOpen, Home, Settings } from 'lucide-react';
 import type { TabId } from '../types/rawi';
 import { RawiLogo } from './RawiLogo';
 
-interface TopHeaderProps {
-  onOpenSettings: () => void;
-}
-
 /**
- * Single clean root header (52-56px beneath safe-area-inset-top):
- * RIGHT: [32x32 rounded #7BC9C9 RawiLogo] راوي
- * LEFT: single ghost Settings gear button
+ * Clean root header (redundant top-left gear removed — Settings is now Tab 3).
  */
-export const RootHeader: React.FC<TopHeaderProps> = ({ onOpenSettings }) => {
+export const RootHeader: React.FC = () => {
   return (
     <header
       className="shrink-0 pt-safe"
@@ -28,7 +16,7 @@ export const RootHeader: React.FC<TopHeaderProps> = ({ onOpenSettings }) => {
       }}
     >
       <div className="mx-auto flex h-[54px] max-w-5xl items-center justify-between px-4">
-        <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
+        <div className="flex shrink-0 items-center gap-2.5 whitespace-nowrap">
           <RawiLogo size={32} variant="static" />
           <span
             className="text-lg font-bold tracking-tight"
@@ -37,16 +25,14 @@ export const RootHeader: React.FC<TopHeaderProps> = ({ onOpenSettings }) => {
             راوي
           </span>
         </div>
-
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          aria-label="الإعدادات"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--rawi-surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--rawi-primary)]"
-          style={{ color: 'var(--rawi-text-muted)' }}
+        <span
+          dir="ltr"
+          translate="no"
+          className="font-mono-ltr text-[11px] font-semibold"
+          style={{ color: 'var(--rawi-text-soft)' }}
         >
-          <Settings size={21} strokeWidth={1.85} />
-        </button>
+          v2.1.0
+        </span>
       </div>
     </header>
   );
@@ -58,14 +44,13 @@ interface BottomNavProps {
 }
 
 const NAV_ITEMS: Array<{
-  id: TabId;
+  id: 'library' | 'reader' | 'settings';
   label: string;
   Icon: React.FC<{ size?: number; strokeWidth?: number }>;
 }> = [
-  { id: 'library', label: 'المكتبة', Icon: Library },
+  { id: 'library', label: 'الرئيسية', Icon: Home },
   { id: 'reader', label: 'القارئ', Icon: BookOpen },
-  { id: 'listening', label: 'الاستماع', Icon: Headphones },
-  { id: 'bookmarks', label: 'العلامات', Icon: Bookmark },
+  { id: 'settings', label: 'الإعدادات', Icon: Settings },
 ];
 
 export const BottomNav: React.FC<BottomNavProps> = ({
@@ -79,7 +64,6 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     if (!vv) return;
     const baseHeight = window.innerHeight;
     const onResize = () => {
-      // Hide bottom nav gracefully when mobile soft keyboard shrinks viewport
       const shrunk = vv.height < baseHeight * 0.72 && baseHeight - vv.height > 140;
       setKeyboardOpen(shrunk);
     };
@@ -88,6 +72,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   }, []);
 
   if (keyboardOpen) return null;
+
+  const resolvedTab =
+    activeTab === 'listening' ? 'reader' : activeTab === 'bookmarks' ? 'reader' : activeTab;
 
   return (
     <nav
@@ -98,9 +85,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         borderTop: '1px solid var(--rawi-border)',
       }}
     >
-      <div className="mx-auto grid h-[60px] max-w-5xl grid-cols-4 items-center px-2">
+      <div className="mx-auto grid h-[60px] max-w-5xl grid-cols-3 items-center px-2">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
-          const isActive = activeTab === id;
+          const isActive = resolvedTab === id;
           return (
             <button
               key={id}

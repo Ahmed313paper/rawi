@@ -20,6 +20,16 @@ import {
   type EngineErrorReason,
 } from './audioEngine';
 import { getCloudChunkWordTarget } from './cloudTextPrep';
+import {
+  analyzeWavEnvelope,
+  buildAlignedWordTimings,
+  findAlignedWordAtTime,
+  type AlignedWordTiming,
+} from './wavAligner';
+import {
+  dismissMediaNotification,
+  updateMediaNotification,
+} from '../media/mediaService';
 import { CloudTtsError, synthesizeCloudAudio } from './cloudTtsClient';
 import { getCloudApiKey, hasCloudApiKey } from './secretStore';
 import {
@@ -85,8 +95,30 @@ export class PlaybackController {
   private currentWordIndexInSentence = 0;
   private currentCloudAudioOffsetSec = 0;
   private pendingSeekOffsetSec: number | null = null;
+  private cloudAlignTimings: AlignedWordTiming[] = [];
+  private cloudSyncTimerId: number | null = null;
   private fallbackListener: ((msg: string) => void) | null = null;
   private lifecycleBound = false;
+
+  private stopCloudSyncTimer(): void {
+    if (this.cloudSyncTimerId !== null) {
+      window.clearInterval(this.cloudSyncTimerId);
+      this.cloudSyncTimerId = null;
+    }
+  }
+
+  private syncMediaNotification(isPlaying: boolean): void {
+    if (!this.book) {
+      void dismissMediaNotification();
+      return;
+    }
+    const ch = this.chapters[this.snapshot.chapterIndex];
+    void updateMediaNotification(
+      this.book.title,
+      ch?.title || this.book.author || 'راوي',
+      isPlaying,
+    );
+  }
 
   private bindLifecycleFlush(): void {
     if (this.lifecycleBound || typeof window === 'undefined') return;
@@ -738,6 +770,24 @@ export class PlaybackController {
       const groupCount = Math.max(1, groupEndIdx - groupStartIdx + 1);
       const groupChunks = this.getChunksForChapter(this.snapshot.chapterIndex);
 
+      // Local WAV RMS envelope & silence-aligned phonetic word timing (zero extra API cost)
+      this.cloudAlignTimings = [];
+      try {
+        const wavBuf = await synthResult.blob.arrayBuffer();
+        const envelope = analyzeWavEnvelope(wavBuf);
+        if (envelope) {
+          const sentList = [];
+          for (let s = groupStartIdx; s <= groupEndIdx; s += 1) {
+            const c = groupChunks[s];
+            if (c) sentList.push({ sentenceIndex: s, text: c.text });
+          }
+          this.cloudAlignTimings = buildAlignedWordTimings(sentList, envelope);
+        }
+      } catch {
+        this.cloudAlignTimings = [];
+      }
+      if (isStale()) return;
+
       if (initialSeekSec !== null && initialSeekSec > 0.3) {
         audio.addEventListener(
           'loadedmetadata',
@@ -750,9 +800,38 @@ export class PlaybackController {
         );
       }
 
-      audio.ontimeupdate = () => {
+      const updateHighlightTick = () => {
         if (isStale()) return;
         this.currentCloudAudioOffsetSec = audio.currentTime || 0;
+        const syncOffset = this.settings?.syncOffsetSec ?? 0;
+
+        if (this.cloudAlignTimings.length > 0) {
+          const aligned = findAlignedWordAtTime(
+            this.cloudAlignTimings,
+            audio.currentTime || 0,
+            syncOffset,
+          );
+          if (aligned) {
+            this.currentWordText = aligned.word;
+            this.currentWordIndexInSentence = aligned.wordIndex;
+            const wordRange =
+              this.settings?.highlightMode === 'sentence'
+                ? null
+                : { start: aligned.charStart, end: aligned.charEnd };
+            this.update({
+              chunkIndex: aligned.sentenceIndex,
+              wordRange,
+              supportsWordBoundary: true,
+            });
+            const now = Date.now();
+            if (now - this.lastWordPersistAt >= 500) {
+              this.lastWordPersistAt = now;
+              this.persistProgress();
+            }
+            return;
+          }
+        }
+
         const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
         if (dur > 0) {
           const progress = Math.max(0, Math.min(1, audio.currentTime / dur));
@@ -775,7 +854,7 @@ export class PlaybackController {
           if (displayChunkIdx !== this.snapshot.chunkIndex || est) {
             this.update({
               chunkIndex: displayChunkIdx,
-              wordRange: est,
+              wordRange: this.settings?.highlightMode === 'sentence' ? null : est,
               supportsWordBoundary: false,
             });
           }
@@ -787,10 +866,15 @@ export class PlaybackController {
         }
       };
 
+      audio.ontimeupdate = updateHighlightTick;
+      this.stopCloudSyncTimer();
+      this.cloudSyncTimerId = window.setInterval(updateHighlightTick, 75);
+
       audio.onended = () => {
         if (isStale()) return;
         handled = true;
         this.currentCloudAudioOffsetSec = 0;
+        this.stopCloudSyncTimer();
         this.disposeCloudAudio();
         if (this.snapshot.status === 'playing') {
           this.scheduleNextChunkAfterPause();
@@ -799,15 +883,18 @@ export class PlaybackController {
 
       audio.onerror = () => {
         if (isStale()) return;
+        this.stopCloudSyncTimer();
         triggerSystemFallback('unknown', undefined, 'تعذّر تشغيل المقطع الصوتي السحابي.');
       };
 
       await audio.play();
       if (isStale()) {
+        this.stopCloudSyncTimer();
         this.disposeCloudAudio();
         return;
       }
       this.update({ status: 'playing', errorMessage: null });
+      this.syncMediaNotification(true);
       this.prefetchNextCloudGroup(groupEndIdx);
     } catch {
       if (isStale()) return;
@@ -878,11 +965,13 @@ export class PlaybackController {
     this.playbackSessionId += 1;
     this.utteranceGen += 1;
     this.activeCloudGroupEndIndex = null;
+    this.stopCloudSyncTimer();
     this.stopAllEngines();
     if (this.snapshot.mode === 'audio') {
       this.audioEl?.pause();
     }
     this.update({ status: 'paused' });
+    this.syncMediaNotification(false);
     this.persistProgress();
   }
 
@@ -898,11 +987,18 @@ export class PlaybackController {
     this.playbackSessionId += 1;
     this.utteranceGen += 1;
     this.activeCloudGroupEndIndex = null;
+    this.stopCloudSyncTimer();
     this.stopAllEngines();
     if (this.audioEl) {
       this.audioEl.pause();
     }
     this.update({ status: 'idle', wordRange: null });
+    void dismissMediaNotification();
+  }
+
+  dismissSession(): void {
+    this.persistProgress();
+    this.stop();
   }
 
   jumpToChunk(chapterIndex: number, chunkIndex: number, autoPlay = false): void {
