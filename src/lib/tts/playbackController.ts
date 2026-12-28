@@ -30,7 +30,7 @@ import {
   dismissMediaNotification,
   updateMediaNotification,
 } from '../media/mediaService';
-import { CloudTtsError, synthesizeCloudAudio } from './cloudTtsClient';
+import { CloudTtsError, setLastCloudError, synthesizeCloudAudio } from './cloudTtsClient';
 import { getCloudApiKey, hasCloudApiKey } from './secretStore';
 import {
   chunkChapterParagraphs,
@@ -147,11 +147,9 @@ export class PlaybackController {
   private getGeminiCandidateModels(primaryModel: string): string[] {
     const candidates = [primaryModel];
     if (this.settings?.cloudConfig.autoModelFallbackOn429 !== false) {
-      for (const fallback of [
-        'gemini-3.8-flash-lite-tts',
-        'gemini-3.1-flash-tts-preview',
-      ]) {
-        if (!candidates.includes(fallback)) candidates.push(fallback);
+      // Only cycle between verified active Gemini TTS models (never unavailable preview IDs)
+      if (!candidates.includes('gemini-3.8-flash-lite-tts')) {
+        candidates.push('gemini-3.8-flash-lite-tts');
       }
     }
     return candidates;
@@ -733,11 +731,19 @@ export class PlaybackController {
         lastMsg = msg;
 
         const is429 = reason === 'quota' || status === 429;
+        const is404 = status === 404;
         const isDailyQuota = /per day|daily|quota exceeded for metric/i.test(msg);
-        const isUnavailablePreview =
-          candidateModel.includes('preview') && (status === 400 || status === 404);
 
-        if (is429) {
+        if (is404) {
+          this.markModelCooldown(candidateModel, 3_600_000);
+          setLastCloudError(`النموذج غير متاح (404): ${candidateModel}`);
+          if (nextModel) {
+            this.emitFallbackNotice(
+              `النموذج ${getGeminiModelShortLabel(candidateModel)} غير متاح (404) · تحويل مؤقت إلى ${getGeminiModelShortLabel(nextModel)}.`,
+            );
+            continue;
+          }
+        } else if (is429) {
           this.markModelCooldown(candidateModel, isDailyQuota ? 3_600_000 : 30_000);
           if (nextModel) {
             this.emitFallbackNotice(
@@ -745,9 +751,6 @@ export class PlaybackController {
             );
             continue;
           }
-        } else if (isUnavailablePreview && nextModel) {
-          this.markModelCooldown(candidateModel, 3_600_000);
-          continue;
         }
         break;
       }
@@ -800,10 +803,23 @@ export class PlaybackController {
         );
       }
 
+      let prefetchTriggered = false;
+
       const updateHighlightTick = () => {
         if (isStale()) return;
-        this.currentCloudAudioOffsetSec = audio.currentTime || 0;
+        const curTime = audio.currentTime || 0;
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        this.currentCloudAudioOffsetSec = curTime;
         const syncOffset = this.settings?.syncOffsetSec ?? 0;
+
+        // Delay lookahead prefetch until >= 10s played or < 25s remain (avoids 429 bursts)
+        if (
+          !prefetchTriggered &&
+          (curTime >= 10 || (dur > 0 && dur - curTime < 25))
+        ) {
+          prefetchTriggered = true;
+          this.prefetchNextCloudGroup(groupEndIdx);
+        }
 
         if (this.cloudAlignTimings.length > 0) {
           const aligned = findAlignedWordAtTime(
@@ -832,9 +848,9 @@ export class PlaybackController {
           }
         }
 
-        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
-        if (dur > 0) {
-          const progress = Math.max(0, Math.min(1, audio.currentTime / dur));
+        const durCheck = Number.isFinite(audio.duration) ? audio.duration : 0;
+        if (durCheck > 0) {
+          const progress = Math.max(0, Math.min(1, audio.currentTime / durCheck));
           const subIdx = Math.min(groupCount - 1, Math.floor(progress * groupCount));
           const displayChunkIdx = groupStartIdx + subIdx;
           const activeChunk = groupChunks[displayChunkIdx] || firstChunk;
@@ -895,7 +911,6 @@ export class PlaybackController {
       }
       this.update({ status: 'playing', errorMessage: null });
       this.syncMediaNotification(true);
-      this.prefetchNextCloudGroup(groupEndIdx);
     } catch {
       if (isStale()) return;
       triggerSystemFallback('unknown', undefined, 'تعذّر تشغيل المقطع الصوتي السحابي.');

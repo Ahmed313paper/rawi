@@ -668,31 +668,160 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
         </div>
       </BottomSheet>
 
-      {/* Clean Grouped Voice Picker Sheet */}
+      {/* Clean Engine-Aware Voice Picker Sheet */}
       <BottomSheet
         open={voiceSheet}
         onClose={() => setVoiceSheet(false)}
         title="اختيار الصوت"
       >
         <div className="flex flex-col gap-4">
-          {/* Smart Auto */}
-          <button
-            type="button"
-            onClick={() => {
-              void onUpdateSettings({ ttsVoiceName: '' });
-              setVoiceSheet(false);
-            }}
-            className="flex min-h-[54px] w-full items-center justify-between rounded-2xl px-4 text-right"
-            style={{
-              backgroundColor: !settings.ttsVoiceName
-                ? 'var(--rawi-accent-tint)'
-                : 'var(--rawi-surface-2)',
-              color: !settings.ttsVoiceName
-                ? 'var(--rawi-primary)'
-                : 'var(--rawi-text)',
-            }}
+          {/* 3-tab Engine Switcher at top of sheet */}
+          <div
+            className="grid grid-cols-3 gap-1.5 rounded-2xl p-1.5"
+            style={{ backgroundColor: 'var(--rawi-surface-2)' }}
           >
-            <div>
+            {(
+              [
+                { id: 'cloud_byok', label: 'سحابي' },
+                { id: 'neural_local', label: 'عصبي محلي' },
+                { id: 'system', label: 'الجهاز' },
+              ] as const
+            ).map((tab) => {
+              const active = settings.audioEngine === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => void onUpdateSettings({ audioEngine: tab.id })}
+                  className="min-h-[38px] rounded-xl text-xs font-bold"
+                  style={{
+                    backgroundColor: active ? 'var(--rawi-primary)' : 'transparent',
+                    color: active ? 'var(--rawi-on-primary)' : 'var(--rawi-text-muted)',
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Cloud Gemini Voices ONLY when cloud_byok active */}
+          {settings.audioEngine === 'cloud_byok' ? (
+            <div className="flex flex-col gap-3">
+              {/* Quick Model Toggle (Flash / Flash-Lite) */}
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { id: 'gemini-3.8-flash-tts', label: 'Flash (جودة)' },
+                  { id: 'gemini-3.8-flash-lite-tts', label: 'Flash-Lite (توفير)' },
+                ].map((m) => {
+                  const active = settings.cloudConfig.modelId === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() =>
+                        void onUpdateSettings({
+                          cloudConfig: { ...settings.cloudConfig, modelId: m.id },
+                        })
+                      }
+                      className="min-h-[40px] rounded-xl text-xs font-bold"
+                      style={{
+                        backgroundColor: active
+                          ? 'var(--rawi-accent-tint)'
+                          : 'var(--rawi-surface-2)',
+                        color: active ? 'var(--rawi-primary)' : 'var(--rawi-text-muted)',
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className="flex flex-col divide-y rounded-2xl px-2"
+                style={{ backgroundColor: 'var(--rawi-surface-2)' }}
+              >
+                {[
+                  'Aoede',
+                  'Kore',
+                  'Charon',
+                  'Fenrir',
+                  'Orus',
+                  'Sulafat',
+                  'Achernar',
+                  'Puck',
+                  'Leda',
+                  'Zephyr',
+                ].map((voiceName) => {
+                  const active = settings.cloudConfig.voiceId === voiceName;
+                  return (
+                    <button
+                      key={voiceName}
+                      type="button"
+                      dir="ltr"
+                      onClick={() => {
+                        void onUpdateSettings({
+                          cloudConfig: { ...settings.cloudConfig, voiceId: voiceName },
+                        });
+                        setVoiceSheet(false);
+                      }}
+                      className="font-mono-ltr flex min-h-[46px] w-full items-center justify-between px-3 text-left text-sm font-semibold"
+                      style={{
+                        borderColor: 'var(--rawi-border)',
+                        color: active ? 'var(--rawi-primary)' : 'var(--rawi-text)',
+                      }}
+                    >
+                      <span>{voiceName}</span>
+                      {active && <span className="text-xs">✓</span>}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onPreviewVoice(SAMPLE_ARABIC)}
+                className="flex min-h-[42px] items-center justify-center gap-2 rounded-2xl text-xs font-semibold"
+                style={{
+                  backgroundColor: 'var(--rawi-accent-tint)',
+                  color: 'var(--rawi-primary)',
+                }}
+              >
+                <Play size={14} />
+                <span>تجربة الصوت السحابي</span>
+              </button>
+            </div>
+          ) : settings.audioEngine === 'neural_local' ? (
+            <p
+              className="rounded-2xl px-4 py-3 text-xs leading-relaxed"
+              style={{
+                backgroundColor: 'var(--rawi-surface-2)',
+                color: 'var(--rawi-text-muted)',
+              }}
+            >
+              إدارة وتفعيل حزم الأصوات العصبية المحلّية متاحة من الإعدادات ← البيانات والأصوات المحلّية.
+            </p>
+          ) : (
+            <>
+              {/* Smart Auto */}
+              <button
+                type="button"
+                onClick={() => {
+                  void onUpdateSettings({ ttsVoiceName: '' });
+                  setVoiceSheet(false);
+                }}
+                className="flex min-h-[54px] w-full items-center justify-between rounded-2xl px-4 text-right"
+                style={{
+                  backgroundColor: !settings.ttsVoiceName
+                    ? 'var(--rawi-accent-tint)'
+                    : 'var(--rawi-surface-2)',
+                  color: !settings.ttsVoiceName
+                    ? 'var(--rawi-primary)'
+                    : 'var(--rawi-text)',
+                }}
+              >
+                <div>
               <p className="text-sm font-bold">تلقائي (ذكي حسب اللغة)</p>
               <p className="text-xs opacity-80">
                 يوجه النص العربي لصوت عربي والإنجليزي لصوت إنجليزي
@@ -906,6 +1035,8 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                 </div>
               )}
             </div>
+          )}
+            </>
           )}
         </div>
       </BottomSheet>

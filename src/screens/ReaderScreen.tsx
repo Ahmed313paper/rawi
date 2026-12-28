@@ -7,6 +7,9 @@ import {
   Copy,
   Headphones,
   List,
+  Pause,
+  Play,
+  X,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -16,6 +19,7 @@ import type {
   PlaybackSnapshot,
   ReaderFontFamily,
   ReaderPaperMode,
+  ReadingProgress,
   SpeechChunk,
 } from '../types/rawi';
 import { detectParagraphDir } from '../lib/text/direction';
@@ -31,6 +35,9 @@ interface ReaderScreenProps {
   onSelectChapter: (idx: number) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onListenFromChunk: (chapterIndex: number, chunkIndex: number) => void;
+  savedProgress?: ReadingProgress | null;
+  onResumeSaved?: (progress: ReadingProgress) => void;
+  onTogglePlay?: () => void;
   onAddBookmark: (params: {
     chapterIndex: number;
     chunkIndex: number;
@@ -71,6 +78,9 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   onSelectChapter,
   onUpdateSettings,
   onListenFromChunk,
+  savedProgress,
+  onResumeSaved,
+  onTogglePlay,
   onAddBookmark,
   onBackToLibrary,
   onNotify,
@@ -83,7 +93,11 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
   const [bookmarkDraftChunk, setBookmarkDraftChunk] = useState<SpeechChunk | null>(null);
   const [bmColor, setBmColor] = useState<BookmarkColor>('teal');
   const [bmNote, setBmNote] = useState('');
+  const [resumeDismissed, setResumeDismissed] = useState(false);
   const activeChunkRef = useRef<HTMLSpanElement | null>(null);
+  const isPlayingThisBook =
+    snapshot.bookId === book?.id &&
+    (snapshot.status === 'playing' || snapshot.status === 'loading');
 
   const chapter = chapters[chapterIndex] || chapters[0] || null;
 
@@ -285,6 +299,48 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
         </div>
       </header>
 
+      {/* Compact Top Resume Bar in Manual Reading Mode */}
+      {!isPlayingThisBook &&
+        !resumeDismissed &&
+        savedProgress &&
+        savedProgress.currentWordText &&
+        onResumeSaved &&
+        chunks.length > 0 && (
+          <div
+            className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs"
+            style={{
+              backgroundColor: 'var(--rawi-accent-tint)',
+              color: 'var(--rawi-text)',
+            }}
+          >
+            <span className="min-w-0 flex-1 truncate">
+              متابعة من كلمة: «{savedProgress.currentWordText}» · جملة{' '}
+              {(savedProgress.sentenceIndex ?? savedProgress.chunkIndex) + 1}/
+              {chunks.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => onResumeSaved(savedProgress)}
+              className="shrink-0 rounded-full px-3 py-1 text-[11px] font-bold"
+              style={{
+                backgroundColor: 'var(--rawi-primary)',
+                color: 'var(--rawi-on-primary)',
+              }}
+            >
+              استئناف
+            </button>
+            <button
+              type="button"
+              onClick={() => setResumeDismissed(true)}
+              aria-label="إخفاء شريط المتابعة"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+              style={{ color: 'var(--rawi-text-muted)' }}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
       {/* Scrollable Reading Column */}
       <div className="rawi-scroll min-h-0 flex-1 overflow-y-auto overflow-x-clip">
         <article
@@ -437,6 +493,38 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           </div>
         </div>
       )}
+
+      {/* Floating compact Play / Resume Pill inside Manual Reading Mode */}
+      <button
+        type="button"
+        onClick={() => {
+          if (isPlayingThisBook && onTogglePlay) {
+            onTogglePlay();
+          } else if (savedProgress && onResumeSaved) {
+            onResumeSaved(savedProgress);
+          } else {
+            onListenFromChunk(chapterIndex, 0);
+          }
+        }}
+        aria-label={isPlayingThisBook ? 'إيقاف مؤقت' : 'استماع من آخر موضع'}
+        className="fixed left-4 bottom-6 z-30 flex h-12 items-center gap-2 rounded-full px-4 text-xs font-bold shadow-lg transition-transform active:scale-95"
+        style={{
+          backgroundColor: 'var(--rawi-primary)',
+          color: 'var(--rawi-on-primary)',
+        }}
+      >
+        {isPlayingThisBook ? (
+          <>
+            <Pause size={16} />
+            <span>إيقاف مؤقت</span>
+          </>
+        ) : (
+          <>
+            <Play size={16} className="translate-x-[1px]" />
+            <span>{savedProgress?.currentWordText ? 'استئناف' : 'استمع'}</span>
+          </>
+        )}
+      </button>
 
       {/* TOC Drawer */}
       <BottomSheet

@@ -580,6 +580,16 @@ export default function App() {
                 onListenFromChunk={(chIdx, chunkIdx) =>
                   void handleListenFromChunk(chIdx, chunkIdx)
                 }
+                savedProgress={currentBook ? progressMap.get(currentBook.id) || null : null}
+                onResumeSaved={(prog) => {
+                  if (!currentBook) return;
+                  void handleOpenListening(currentBook, {
+                    chapterIndex: prog.chapterIndex,
+                    chunkIndex: prog.chunkIndex,
+                    autoPlay: false,
+                  }).then(() => playbackController.resumeFromSaved(prog));
+                }}
+                onTogglePlay={() => playbackController.togglePlay()}
                 onAddBookmark={handleAddBookmark}
                 onBackToLibrary={() => setActiveTab('library')}
                 onNotify={notify}
