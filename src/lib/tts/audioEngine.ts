@@ -95,28 +95,82 @@ export function getFallbackToastMessage(
   fromEngine: AudioEngineId,
   toEngine: AudioEngineId,
   reason: EngineErrorReason,
+  status?: number,
 ): string {
   const targetLabel =
     toEngine === 'neural_local' ? 'الصوت العصبي المحلّي' : 'صوت الجهاز';
   if (fromEngine === 'cloud_byok') {
     if (reason === 'unauthorized') {
-      return `مفتاح API غير صالح (401) — تم التحويل مؤقتاً إلى ${targetLabel}.`;
+      const code = status ? `HTTP ${status}` : '401';
+      return `تعذّر الراوي السحابي (${code} - مفتاح غير صالح) · تحويل مؤقت إلى ${targetLabel}.`;
     }
-    if (reason === 'quota') {
-      return `تجاوزت حد الاستخدام (429) — تم التحويل مؤقتاً إلى ${targetLabel}.`;
+    if (reason === 'quota' || status === 429) {
+      return `تعذّر الراوي السحابي (429 - حد الطلبات) · تحويل مؤقت إلى ${targetLabel}.`;
     }
     if (reason === 'network') {
-      return `لا يوجد اتصال بالإنترنت — تم التحويل مؤقتاً إلى ${targetLabel}.`;
+      return `تعذّر الراوي السحابي (لا يوجد اتصال) · تحويل مؤقت إلى ${targetLabel}.`;
     }
     if (reason === 'timeout') {
-      return `انتهت مهلة الخادم السحابي — تم التحويل مؤقتاً إلى ${targetLabel}.`;
+      return `تعذّر الراوي السحابي (انتهت المهلة) · تحويل مؤقت إلى ${targetLabel}.`;
     }
-    return `تعذّر الراوي السحابي — تم التحويل مؤقتاً إلى ${targetLabel}.`;
+    if (status) {
+      return `تعذّر الراوي السحابي (HTTP ${status}) · تحويل مؤقت إلى ${targetLabel}.`;
+    }
+    return `تعذّر الراوي السحابي · تحويل مؤقت إلى ${targetLabel}.`;
   }
   if (fromEngine === 'neural_local') {
-    return `الحزمة العصبية غير جاهزة — تم التحويل مؤقتاً إلى ${targetLabel}.`;
+    return `الحزمة العصبية غير جاهزة · تحويل مؤقت إلى ${targetLabel}.`;
   }
-  return `تم التحويل مؤقتاً إلى ${targetLabel}.`;
+  return `تحويل مؤقت إلى ${targetLabel}.`;
+}
+
+/**
+ * Groups adjacent sentences into paragraph-sized chunks (~250–450 chars / 2–4 sentences)
+ * for `cloud_byok` to cut API calls dramatically and avoid 429 rate limits.
+ */
+export function buildCloudChunkGroup(
+  chunks: Array<{ index: number; text: string; spokenText: string; isParagraphEnd?: boolean }>,
+  startIndex: number,
+  options?: { minChars?: number; maxChars?: number; maxSentences?: number },
+): {
+  startIndex: number;
+  endIndex: number;
+  combinedText: string;
+  count: number;
+} {
+  const minChars = options?.minChars ?? 250;
+  const maxChars = options?.maxChars ?? 450;
+  const maxSentences = options?.maxSentences ?? 4;
+
+  const first = chunks[startIndex];
+  if (!first) {
+    return { startIndex, endIndex: startIndex, combinedText: '', count: 0 };
+  }
+
+  const parts: string[] = [first.spokenText.trim()];
+  let endIndex = startIndex;
+  let totalChars = parts[0].length;
+
+  for (let i = startIndex + 1; i < chunks.length && parts.length < maxSentences; i += 1) {
+    const prev = chunks[i - 1];
+    const next = chunks[i];
+    const nextText = next.spokenText.trim();
+    if (!nextText) break;
+    // Stop at paragraph boundary if we already met minChars
+    if (prev.isParagraphEnd && totalChars >= minChars) break;
+    if (totalChars + 1 + nextText.length > maxChars && totalChars > 0) break;
+
+    parts.push(nextText);
+    totalChars += 1 + nextText.length;
+    endIndex = i;
+  }
+
+  return {
+    startIndex,
+    endIndex,
+    combinedText: parts.join(' '),
+    count: parts.length,
+  };
 }
 
 /**

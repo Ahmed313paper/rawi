@@ -2,7 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Loader2, Play, Trash2 } from 'lucide-react';
 import type { AppSettings, CloudProviderPreset } from '../types/rawi';
 import { clearCloudAudioCache, getCloudCacheStats } from '../lib/db/database';
-import { synthesizeCloudAudio } from '../lib/tts/cloudTtsClient';
+import {
+  clearLastCloudError,
+  getLastCloudError,
+  synthesizeCloudAudio,
+} from '../lib/tts/cloudTtsClient';
 import {
   clearCloudApiKey,
   getCloudApiKey,
@@ -85,6 +89,7 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
     bytes: 0,
     count: 0,
   });
+  const [lastError, setLastError] = useState<string>(() => getLastCloudError());
 
   const refreshCache = async () => {
     const stats = await getCloudCacheStats();
@@ -168,14 +173,14 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
           : 'نجحت التجربة وتم تشغيل الصوت وحفظه مؤقتاً على الجهاز.',
       });
       await refreshCache();
+      setLastError('');
     } catch (err) {
-      setTestStatus({
-        ok: false,
-        message:
-          err instanceof Error
-            ? err.message
-            : 'تعذّر الاتصال بالراوي السحابي.',
-      });
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'تعذّر الاتصال بالراوي السحابي.';
+      setTestStatus({ ok: false, message: msg });
+      setLastError(getLastCloudError() || msg);
     } finally {
       setTesting(false);
     }
@@ -530,6 +535,32 @@ export const CloudByokPanel: React.FC<CloudByokPanelProps> = ({
         >
           {testStatus.message}
         </p>
+      )}
+
+      {/* Last Error Diagnostic */}
+      {lastError && (
+        <div
+          className="flex items-start justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-xs"
+          style={{
+            backgroundColor: 'var(--rawi-warning-bg)',
+            color: 'var(--rawi-warning)',
+          }}
+        >
+          <p className="min-w-0 flex-1 leading-relaxed">
+            <span className="font-bold">آخر خطأ: </span>
+            {lastError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              clearLastCloudError();
+              setLastError('');
+            }}
+            className="shrink-0 text-[11px] font-bold underline"
+          >
+            مسح
+          </button>
+        </div>
       )}
 
       {/* Local Cloud Audio Cache */}

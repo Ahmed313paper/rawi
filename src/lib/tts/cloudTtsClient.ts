@@ -316,6 +316,40 @@ interface GeminiGenerateResponse {
   }>;
 }
 
+const LAST_ERROR_STORAGE = 'rawi_cloud_last_error_v1';
+
+const inFlightCloudRequests = new Map<
+  string,
+  Promise<{ blob: Blob; fromCache: boolean; cacheKey: string }>
+>();
+
+export function getLastCloudError(): string {
+  if (typeof window === 'undefined' || !window.localStorage) return '';
+  try {
+    return window.localStorage.getItem(LAST_ERROR_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setLastCloudError(message: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const clean = message.trim().slice(0, 260);
+    if (!clean) {
+      window.localStorage.removeItem(LAST_ERROR_STORAGE);
+    } else {
+      window.localStorage.setItem(LAST_ERROR_STORAGE, clean);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearLastCloudError(): void {
+  setLastCloudError('');
+}
+
 export async function synthesizeCloudAudio(params: {
   config: CloudTtsConfig;
   apiKey: string;
@@ -324,14 +358,16 @@ export async function synthesizeCloudAudio(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ blob: Blob; fromCache: boolean; cacheKey: string }> {
-  const { config, apiKey, text, rate, timeoutMs = 20000, signal } = params;
+  const { config, apiKey, text, rate, timeoutMs = 30000, signal } = params;
   const cleanKey = apiKey.replace(/[\r\n]/g, '').trim();
 
   if (!cleanKey) {
-    throw new CloudTtsError(
+    const err = new CloudTtsError(
       'unauthorized',
       'يرجى إدخال وحفظ مفتاح API أولاً لاستخدام الراوي السحابي.',
     );
+    setLastCloudError(err.message);
+    throw err;
   }
 
   const cacheKey = await buildCloudCacheKey(config, rate, text);
@@ -341,96 +377,130 @@ export async function synthesizeCloudAudio(params: {
   }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new CloudTtsError(
+    const err = new CloudTtsError(
       'network',
       'لا يوجد اتصال بالإنترنت حالياً. تحقّق من الشبكة أو استخدم صوت الجهاز.',
     );
+    setLastCloudError(err.message);
+    throw err;
+  }
+
+  // Deduplicate simultaneous identical requests (e.g., lookahead prefetch + playback)
+  const existingInFlight = inFlightCloudRequests.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
   }
 
   const { url, init } = buildCloudRequest(config, cleanKey, text, rate);
   if (!url || !/^https?:\/\//i.test(url)) {
-    throw new CloudTtsError(
+    const err = new CloudTtsError(
       'unknown',
       'عنوان الخادم (Base URL) غير صالح. يجب أن يبدأ بـ https://.',
     );
+    setLastCloudError(err.message);
+    throw err;
   }
 
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
-  const onExternalAbort = () => controller.abort();
-  signal?.addEventListener('abort', onExternalAbort, { once: true });
+  const runPromise = (async (): Promise<{
+    blob: Blob;
+    fromCache: boolean;
+    cacheKey: string;
+  }> => {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-  try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
-    if (!res.ok) {
-      let bodyText = '';
-      try {
-        bodyText = await res.text();
-      } catch {
-        // ignore
-      }
-      throw formatCloudError(res.status, bodyText, config.preset);
-    }
-
-    let blob: Blob;
-    if (config.preset === 'gemini') {
-      const json = (await res.json()) as GeminiGenerateResponse;
-      const inline = json.candidates?.[0]?.content?.parts?.find(
-        (p) => p.inlineData?.data,
-      )?.inlineData;
-      if (!inline?.data) {
-        throw new CloudTtsError(
-          'unknown',
-          'لم يُعِد نموذج Gemini بيانات صوتية في الاستجابة (inlineData فارغ).',
-        );
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      if (!res.ok) {
+        let bodyText = '';
+        try {
+          bodyText = await res.text();
+        } catch {
+          // ignore
+        }
+        const formatted = formatCloudError(res.status, bodyText, config.preset);
+        setLastCloudError(formatted.message);
+        throw formatted;
       }
 
-      const rawBytes = base64ToBytes(inline.data);
-      const mime = (inline.mimeType || 'audio/wav').toLowerCase();
-      const isRawPcm =
-        mime.includes('audio/l16') ||
-        mime.includes('audio/pcm') ||
-        mime.includes('codec=pcm');
+      let blob: Blob;
+      if (config.preset === 'gemini') {
+        const json = (await res.json()) as GeminiGenerateResponse;
+        const inline = json.candidates?.[0]?.content?.parts?.find(
+          (p) => p.inlineData?.data,
+        )?.inlineData;
+        if (!inline?.data) {
+          const err = new CloudTtsError(
+            'unknown',
+            'لم يُعِد نموذج Gemini بيانات صوتية في الاستجابة (inlineData فارغ).',
+          );
+          setLastCloudError(err.message);
+          throw err;
+        }
 
-      if (isRawPcm) {
-        const rateMatch = mime.match(/rate=(\d+)/i);
-        const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-        const wavBytes = wrapPcmInWav(rawBytes, sampleRate || 24000, 1, 16);
-        blob = new Blob([wavBytes], { type: 'audio/wav' });
+        const rawBytes = base64ToBytes(inline.data);
+        const mime = (inline.mimeType || 'audio/wav').toLowerCase();
+        const isRawPcm =
+          mime.includes('audio/l16') ||
+          mime.includes('audio/pcm') ||
+          mime.includes('codec=pcm');
+
+        if (isRawPcm) {
+          const rateMatch = mime.match(/rate=(\d+)/i);
+          const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+          const wavBytes = wrapPcmInWav(rawBytes, sampleRate || 24000, 1, 16);
+          blob = new Blob([wavBytes], { type: 'audio/wav' });
+        } else {
+          blob = new Blob([rawBytes], { type: inline.mimeType || 'audio/wav' });
+        }
       } else {
-        blob = new Blob([rawBytes], { type: inline.mimeType || 'audio/wav' });
+        blob = await res.blob();
       }
-    } else {
-      blob = await res.blob();
-    }
 
-    if (!blob || blob.size === 0) {
-      throw new CloudTtsError('unknown', 'أعاد المزوّد السحابي ملفاً صوتياً فارغاً.');
-    }
+      if (!blob || blob.size === 0) {
+        const err = new CloudTtsError(
+          'unknown',
+          'أعاد المزوّد السحابي ملفاً صوتياً فارغاً.',
+        );
+        setLastCloudError(err.message);
+        throw err;
+      }
 
-    void db.cloudAudioCache.put({
-      key: cacheKey,
-      blob,
-      mimeType: blob.type || 'audio/wav',
-      sizeBytes: blob.size,
-      createdAt: Date.now(),
-    });
+      clearLastCloudError();
+      void db.cloudAudioCache.put({
+        key: cacheKey,
+        blob,
+        mimeType: blob.type || 'audio/wav',
+        sizeBytes: blob.size,
+        createdAt: Date.now(),
+      });
 
-    return { blob, fromCache: false, cacheKey };
-  } catch (err) {
-    if (err instanceof CloudTtsError) throw err;
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new CloudTtsError(
-        'timeout',
-        'انتهت مهلة الاتصال بالمزوّد السحابي. حاول مجدداً.',
+      return { blob, fromCache: false, cacheKey };
+    } catch (err) {
+      if (err instanceof CloudTtsError) throw err;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        const timeoutErr = new CloudTtsError(
+          'timeout',
+          'انتهت مهلة الاتصال بالمزوّد السحابي (30 ثانية).',
+        );
+        setLastCloudError(timeoutErr.message);
+        throw timeoutErr;
+      }
+      const netErr = new CloudTtsError(
+        'network',
+        'تعذّر الاتصال بالمزوّد السحابي. تحقّق من الإنترنت وعنوان الخادم.',
       );
+      setLastCloudError(netErr.message);
+      throw netErr;
+    } finally {
+      window.clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onExternalAbort);
+      inFlightCloudRequests.delete(cacheKey);
     }
-    throw new CloudTtsError(
-      'network',
-      'تعذّر الاتصال بالمزوّد السحابي. تحقّق من الإنترنت وعنوان الخادم.',
-    );
-  } finally {
-    window.clearTimeout(timeoutId);
-    signal?.removeEventListener('abort', onExternalAbort);
-  }
+  })();
+
+  inFlightCloudRequests.set(cacheKey, runPromise);
+  return runPromise;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCloudChunkGroup,
   estimateWordHighlightRange,
   getFallbackToastMessage,
   processBreathMarkers,
@@ -138,5 +139,32 @@ describe('Unified 3-engine audio architecture', () => {
     expect(wav.length).toBe(48);
     expect(String.fromCharCode(wav[0], wav[1], wav[2], wav[3])).toBe('RIFF');
     expect(String.fromCharCode(wav[8], wav[9], wav[10], wav[11])).toBe('WAVE');
+  });
+
+  it('groups adjacent sentences into ~250-450 char cloud chunks and surfaces error codes', () => {
+    const chunks = [
+      { index: 0, text: 'a'.repeat(120), spokenText: 'a'.repeat(120), isParagraphEnd: false },
+      { index: 1, text: 'b'.repeat(120), spokenText: 'b'.repeat(120), isParagraphEnd: false },
+      { index: 2, text: 'c'.repeat(120), spokenText: 'c'.repeat(120), isParagraphEnd: true },
+      { index: 3, text: 'd'.repeat(120), spokenText: 'd'.repeat(120), isParagraphEnd: true },
+    ];
+    const group = buildCloudChunkGroup(chunks, 0, {
+      minChars: 250,
+      maxChars: 450,
+      maxSentences: 4,
+    });
+    expect(group.startIndex).toBe(0);
+    expect(group.endIndex).toBe(2);
+    expect(group.count).toBe(3);
+
+    expect(getFallbackToastMessage('cloud_byok', 'system', 'quota', 429)).toContain(
+      '429 - حد الطلبات',
+    );
+    expect(getFallbackToastMessage('cloud_byok', 'system', 'timeout')).toContain(
+      'انتهت المهلة',
+    );
+    expect(getFallbackToastMessage('cloud_byok', 'system', 'unknown', 503)).toContain(
+      'HTTP 503',
+    );
   });
 });
