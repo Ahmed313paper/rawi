@@ -1,0 +1,246 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --rawi-brand: #7bc9c9;
+  --rawi-on-brand: #0b1b1b;
+  --rawi-bg: #f6f8f8;
+  --rawi-surface: #ffffff;
+  --rawi-surface-2: #edf2f2;
+  --rawi-border: rgba(15, 32, 32, 0.09);
+  --rawi-border-strong: rgba(15, 32, 32, 0.16);
+  --rawi-text: #0f1c1c;
+  --rawi-text-muted: #506161;
+  --rawi-text-soft: #6c7d7d;
+  --rawi-primary: #115e59;
+  --rawi-primary-hover: #0f4e4a;
+  --rawi-on-primary: #ffffff;
+  --rawi-accent-tint: rgba(123, 201, 201, 0.24);
+  --rawi-word-tint: rgba(123, 201, 201, 0.42);
+  --rawi-sentence-tint: rgba(123, 201, 201, 0.18);
+  --rawi-danger: #b91c1c;
+  --rawi-danger-bg: rgba(185, 28, 28, 0.09);
+  --rawi-warning: #92400e;
+  --rawi-warning-bg: rgba(217, 119, 6, 0.12);
+  --rawi-paper-bg: #f7f1e3;
+  --rawi-paper-surface: #efe6d2;
+  --rawi-paper-text: #2a2218;
+  --rawi-paper-muted: #675845;
+  --rawi-paper-border: rgba(42, 34, 24, 0.12);
+  --rawi-safe-top: env(safe-area-inset-top, 0px);
+  --rawi-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.dark {
+  --rawi-bg: #0c1212;
+  --rawi-surface: #131c1c;
+  --rawi-surface-2: #1a2626;
+  --rawi-border: rgba(226, 242, 242, 0.09);
+  --rawi-border-strong: rgba(226, 242, 242, 0.18);
+  --rawi-text: #edf4f4;
+  --rawi-text-muted: #9eb3b3;
+  --rawi-text-soft: #758a8a;
+  --rawi-primary: #7bc9c9;
+  --rawi-primary-hover: #91d5d5;
+  --rawi-on-primary: #0b1b1b;
+  --rawi-accent-tint: rgba(123, 201, 201, 0.16);
+  --rawi-word-tint: rgba(123, 201, 201, 0.34);
+  --rawi-sentence-tint: rgba(123, 201, 201, 0.13);
+  --rawi-danger: #f87171;
+  --rawi-danger-bg: rgba(248, 113, 113, 0.14);
+  --rawi-warning: #fbbf24;
+  --rawi-warning-bg: rgba(251, 191, 36, 0.12);
+}
+
+.oled {
+  --rawi-bg: #000000;
+  --rawi-surface: #0a0f0f;
+  --rawi-surface-2: #111919;
+  --rawi-border: rgba(226, 242, 242, 0.11);
+  --rawi-border-strong: rgba(226, 242, 242, 0.2);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+    background-color: var(--rawi-bg);
+    color: var(--rawi-text);
+    font-family: 'Cairo', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--rawi-border);
+  }
+}
+
+.font-mono-ltr {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-reader-naskh {
+  font-family: 'Noto Naskh Arabic', 'Amiri', Georgia, serif;
+}
+
+.font-reader-amiri {
+  font-family: 'Amiri', 'Noto Naskh Arabic', Georgia, serif;
+}
+
+.font-reader-cairo {
+  font-family: 'Cairo', system-ui, sans-serif;
+}
+
+.font-reader-system {
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+/* Safe-area helpers ready for Capacitor 8 Android */
+@layer utilities {
+  .pt-safe {
+    padding-top: var(--rawi-safe-top);
+  }
+
+  .pb-safe {
+    padding-bottom: var(--rawi-safe-bottom);
+  }
+}
+
+/* Custom slim range input */
+input[type='range'].rawi-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--rawi-surface-2);
+  outline: none;
+}
+
+input[type='range'].rawi-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--rawi-primary);
+  cursor: pointer;
+  border: 2px solid var(--rawi-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+
+input[type='range'].rawi-range::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--rawi-primary);
+  cursor: pointer;
+  border: 2px solid var(--rawi-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}
+
+/* Subtle GPU-only equalizer bars for Listening view */
+@keyframes rawiEqBounce {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.rawi-eq-bar {
+  transform-origin: center bottom;
+  will-change: transform;
+  transform: scaleY(0.32);
+}
+
+.rawi-eq-playing .rawi-eq-bar {
+  animation: rawiEqBounce var(--eq-dur, 1.1s) ease-in-out infinite;
+  animation-delay: var(--eq-delay, 0s);
+}
+
+/* Splash animations — GPU-only transform/opacity */
+@keyframes rawiSplashFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes rawiSplashRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rawiSheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rawi-splash-card {
+  animation: rawiSplashRise 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.rawi-splash-exit {
+  animation: rawiSplashFadeOut 320ms ease-out forwards;
+}
+
+.rawi-sheet-in {
+  animation: rawiSheetIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rawi-eq-playing .rawi-eq-bar {
+    animation: none;
+    transform: scaleY(0.62);
+  }
+  .rawi-splash-card,
+  .rawi-splash-exit,
+  .rawi-sheet-in {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Custom calm scrollbar */
+.rawi-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.rawi-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rawi-scroll::-webkit-scrollbar-thumb {
+  background: var(--rawi-border-strong);
+  border-radius: 9999px;
+}

@@ -1,11 +1,20 @@
-<div align="center">
+# RAWI (`راوي`) — `v1.0.0`
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Calm, local-first Arabic & bilingual reading + synchronized audio/TTS web application for the **MIRVA (`ميرفا`)** ecosystem.
 
-  <h1>Built with AI Studio</h2>
+All books, chapters, audio blobs, bookmarks, progress, and settings stay **100% local in the browser** via IndexedDB (`Dexie` database `rawi_db`). No server backend and no API keys are required.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Connecting Native Android TTS in Capacitor 8 (`com.mirva.rawi`)
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+Speech synthesis is isolated behind the `TtsAdapter` interface in `src/lib/tts/ttsAdapter.ts`:
 
-</div>
+- Current web build uses `WebSpeechTtsAdapter` (`window.speechSynthesis` with `onboundary` word sync and graceful clause-level fallback).
+- When packaging as a Capacitor 8 Android APK:
+  1. Implement a native plugin `RawiTtsPlugin` wrapping `android.speech.tts.TextToSpeech` and forwarding `UtteranceProgressListener.onRangeStart(utteranceId, start, end, frame)` to JS.
+  2. Add `CapacitorRawiTtsAdapter implements TtsAdapter` implementing `getVoices()`, `speak(req)`, `stop()`, `supportsNativeSettings() => true`, and `openNativeSettings()`.
+  3. Update `createDefaultTtsAdapter()` in `src/lib/tts/ttsAdapter.ts` to return `CapacitorRawiTtsAdapter` when running inside the Capacitor native shell. No UI components need changes.
+
+## Native Shell Hooks
+
+- Safe-area insets: `env(safe-area-inset-top)` and `env(safe-area-inset-bottom)` are wired via `.pt-safe` / `.pb-safe`.
+- Predictive Back: `window.__MIRVA_BACK__()` unwinds open sheets, Settings sub-pages, Settings, Listening, Reader, and Bookmarks, returning `false` only at the root Library screen.
