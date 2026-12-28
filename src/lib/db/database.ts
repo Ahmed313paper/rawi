@@ -2,6 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import {
   DEFAULT_CLOUD_CONFIG,
   DEFAULT_SETTINGS,
+  DEFAULT_SILMA_CONFIG,
   type AppSettings,
   type AudioBlobRecord,
   type Book,
@@ -58,11 +59,19 @@ export async function loadSettings(): Promise<AppSettings> {
         ...DEFAULT_CLOUD_CONFIG,
         ...(existing.cloudConfig || {}),
       },
+      silmaConfig: {
+        ...DEFAULT_SILMA_CONFIG,
+        ...(existing.silmaConfig || {}),
+      },
       id: 'default',
     };
   }
   await db.settings.put(DEFAULT_SETTINGS);
-  return { ...DEFAULT_SETTINGS, cloudConfig: { ...DEFAULT_CLOUD_CONFIG } };
+  return {
+    ...DEFAULT_SETTINGS,
+    cloudConfig: { ...DEFAULT_CLOUD_CONFIG },
+    silmaConfig: { ...DEFAULT_SILMA_CONFIG },
+  };
 }
 
 export async function saveSettings(next: Partial<AppSettings>): Promise<AppSettings> {
@@ -74,6 +83,11 @@ export async function saveSettings(next: Partial<AppSettings>): Promise<AppSetti
       ...DEFAULT_CLOUD_CONFIG,
       ...current.cloudConfig,
       ...(next.cloudConfig || {}),
+    },
+    silmaConfig: {
+      ...DEFAULT_SILMA_CONFIG,
+      ...current.silmaConfig,
+      ...(next.silmaConfig || {}),
     },
     id: 'default',
   };

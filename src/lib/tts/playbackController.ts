@@ -31,6 +31,11 @@ import {
   updateMediaNotification,
 } from '../media/mediaService';
 import { CloudTtsError, setLastCloudError, synthesizeCloudAudio } from './cloudTtsClient';
+import {
+  getSilmaChunkWordTarget,
+  SilmaTtsError,
+  synthesizeSilmaAudio,
+} from './silmaTtsClient';
 import { getCloudApiKey, hasCloudApiKey } from './secretStore';
 import {
   chunkChapterParagraphs,
@@ -508,7 +513,7 @@ export class PlaybackController {
       this.settings.pauseProfile,
     );
     const preferredLang: 'ar' | 'en' = isArabicChunk(preparedText) ? 'ar' : 'en';
-    const preferredEngine: AudioEngineId = this.settings.audioEngine || 'system';
+    const preferredEngine: AudioEngineId = this.settings.audioEngine || 'silma_tts';
     const isGemini = this.settings.cloudConfig.preset === 'gemini';
     const primaryModel = this.settings.cloudConfig.modelId || 'gemini-3.8-flash-tts';
 
@@ -518,12 +523,20 @@ export class PlaybackController {
       : [primaryModel];
     const allCloudOnCooldown =
       preferredEngine === 'cloud_byok' && isGemini && modelCandidates.length === 0;
+    const allowGeminiFallback =
+      preferredEngine === 'silma_tts' &&
+      Boolean(this.settings.silmaConfig?.allowCloudFallback) &&
+      hasCloudApiKey();
 
     const order = this.settings.enableEngineFallback
       ? resolveFallbackOrder(preferredEngine, {
+          silma_tts: true,
           system: true,
           neural_local: false,
-          cloud_byok: hasCloudApiKey() && !allCloudOnCooldown,
+          cloud_byok:
+            preferredEngine === 'cloud_byok'
+              ? hasCloudApiKey() && !allCloudOnCooldown
+              : allowGeminiFallback,
         })
       : [preferredEngine];
 
@@ -545,6 +558,35 @@ export class PlaybackController {
     }
 
     this.update({ activeEngine: chosenEngine });
+
+    if (chosenEngine === 'silma_tts') {
+      const allChunks = this.getChunksForChapter(this.snapshot.chapterIndex);
+      const targetWords = getSilmaChunkWordTarget(
+        this.settings.silmaConfig?.chunkSizeMode,
+      );
+      const group = buildCloudChunkGroupByWords(
+        allChunks,
+        this.snapshot.chunkIndex,
+        targetWords,
+      );
+      this.activeCloudGroupEndIndex = group.endIndex;
+      const groupText = processBreathMarkers(
+        group.combinedText || chunk.spokenText,
+        this.settings.pauseProfile,
+      );
+      const startSeek = this.pendingSeekOffsetSec;
+      this.pendingSeekOffsetSec = null;
+      void this.speakWithSilma(
+        chunk,
+        groupText,
+        group.startIndex,
+        group.endIndex,
+        token,
+        sessionId,
+        startSeek,
+      );
+      return;
+    }
 
     if (chosenEngine === 'cloud_byok') {
       const allChunks = this.getChunksForChapter(this.snapshot.chapterIndex);
@@ -594,6 +636,249 @@ export class PlaybackController {
       pitch: this.snapshot.pitch,
       token,
     });
+  }
+
+  private prefetchNextSilmaGroup(afterChunkIndex: number): void {
+    if (!this.settings || this.settings.audioEngine !== 'silma_tts') return;
+    const allChunks = this.getChunksForChapter(this.snapshot.chapterIndex);
+    const nextStart = afterChunkIndex + 1;
+    if (nextStart >= allChunks.length) return;
+    const targetWords = getSilmaChunkWordTarget(
+      this.settings.silmaConfig?.chunkSizeMode,
+    );
+    const nextGroup = buildCloudChunkGroupByWords(allChunks, nextStart, targetWords);
+    if (!nextGroup.combinedText) return;
+    const prepared = processBreathMarkers(
+      nextGroup.combinedText,
+      this.settings.pauseProfile,
+    );
+    void synthesizeSilmaAudio({
+      silmaConfig: this.settings.silmaConfig,
+      cloudPrepConfig: this.settings.cloudConfig,
+      text: prepared,
+    }).catch(() => {
+      // Prefetch errors are silent
+    });
+  }
+
+  private async speakWithSilma(
+    firstChunk: SpeechChunk,
+    preparedText: string,
+    groupStartIdx: number,
+    groupEndIdx: number,
+    token: number,
+    sessionId: number,
+    initialSeekSec: number | null = null,
+  ): Promise<void> {
+    if (!this.settings) return;
+    const controller = new AbortController();
+    this.cloudAbortController = controller;
+    this.update({ status: 'loading', errorMessage: null });
+
+    let handled = false;
+    const isStale = () =>
+      handled || token !== this.utteranceGen || sessionId !== this.playbackSessionId;
+
+    const triggerFallback = (reason: EngineErrorReason, status?: number, fallbackMsg?: string) => {
+      if (isStale()) return;
+      handled = true;
+
+      if (this.settings?.enableEngineFallback) {
+        const allowCloud =
+          Boolean(this.settings.silmaConfig?.allowCloudFallback) && hasCloudApiKey();
+        this.playbackSessionId += 1;
+        this.utteranceGen += 1;
+        const nextSession = this.playbackSessionId;
+        const nextToken = this.utteranceGen;
+        this.activeCloudGroupEndIndex = null;
+        this.stopAllEngines();
+
+        const targetEngine: AudioEngineId = allowCloud ? 'cloud_byok' : 'system';
+        this.emitFallbackNotice(
+          getFallbackToastMessage('silma_tts', targetEngine, reason, status),
+        );
+        this.update({
+          activeEngine: targetEngine,
+          status: 'playing',
+          errorMessage: null,
+        });
+
+        if (allowCloud) {
+          void this.speakWithCloud(
+            firstChunk,
+            preparedText,
+            groupStartIdx,
+            groupEndIdx,
+            nextToken,
+            nextSession,
+            this.getGeminiCandidateModels(this.settings.cloudConfig.modelId),
+            initialSeekSec,
+          );
+          return;
+        }
+
+        const singleText = processBreathMarkers(
+          firstChunk.spokenText,
+          this.settings.pauseProfile,
+        );
+        this.adapter.speak({
+          text: singleText,
+          lang: isArabicChunk(singleText) ? 'ar' : 'en',
+          voiceName: this.settings.ttsVoiceName || undefined,
+          rate: this.snapshot.rate,
+          pitch: this.snapshot.pitch,
+          token: nextToken,
+        });
+      } else {
+        this.stopAllEngines();
+        this.update({
+          status: 'error',
+          wordRange: null,
+          errorMessage: fallbackMsg || 'تعذّر تشغيل SILMA TTS.',
+        });
+      }
+    };
+
+    try {
+      const synthResult = await synthesizeSilmaAudio({
+        silmaConfig: this.settings.silmaConfig,
+        cloudPrepConfig: this.settings.cloudConfig,
+        text: preparedText,
+        signal: controller.signal,
+      });
+      if (isStale()) return;
+
+      const url = URL.createObjectURL(synthResult.blob);
+      this.cloudAudioObjectUrl = url;
+      const audio = new Audio(url);
+      this.cloudAudioEl = audio;
+      audio.playbackRate = Math.max(0.6, Math.min(2.0, this.snapshot.rate));
+
+      const groupCount = Math.max(1, groupEndIdx - groupStartIdx + 1);
+      const groupChunks = this.getChunksForChapter(this.snapshot.chapterIndex);
+
+      // Local WAV envelope alignment (falls back gracefully for MP3/OGG)
+      this.cloudAlignTimings = [];
+      try {
+        const buf = await synthResult.blob.arrayBuffer();
+        const env = analyzeWavEnvelope(buf);
+        if (env) {
+          const sentList = [];
+          for (let s = groupStartIdx; s <= groupEndIdx; s += 1) {
+            const c = groupChunks[s];
+            if (c) sentList.push({ sentenceIndex: s, text: c.text });
+          }
+          this.cloudAlignTimings = buildAlignedWordTimings(sentList, env);
+        }
+      } catch {
+        this.cloudAlignTimings = [];
+      }
+      if (isStale()) return;
+
+      if (initialSeekSec !== null && initialSeekSec > 0.3) {
+        audio.addEventListener(
+          'loadedmetadata',
+          () => {
+            if (isStale()) return;
+            audio.currentTime = Math.max(
+              0,
+              Math.min(initialSeekSec - 0.3, (audio.duration || initialSeekSec) - 0.1),
+            );
+          },
+          { once: true },
+        );
+      }
+
+      let prefetchTriggered = false;
+      const updateHighlightTick = () => {
+        if (isStale()) return;
+        const curTime = audio.currentTime || 0;
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        this.currentCloudAudioOffsetSec = curTime;
+        const syncOffset = this.settings?.syncOffsetSec ?? 0;
+
+        if (!prefetchTriggered && (curTime >= 10 || (dur > 0 && dur - curTime < 25))) {
+          prefetchTriggered = true;
+          this.prefetchNextSilmaGroup(groupEndIdx);
+        }
+
+        if (this.cloudAlignTimings.length > 0) {
+          const aligned = findAlignedWordAtTime(this.cloudAlignTimings, curTime, syncOffset);
+          if (aligned) {
+            this.currentWordText = aligned.word;
+            this.currentWordIndexInSentence = aligned.wordIndex;
+            this.update({
+              chunkIndex: aligned.sentenceIndex,
+              wordRange:
+                this.settings?.highlightMode === 'sentence'
+                  ? null
+                  : { start: aligned.charStart, end: aligned.charEnd },
+              supportsWordBoundary: true,
+            });
+            const now = Date.now();
+            if (now - this.lastWordPersistAt >= 500) {
+              this.lastWordPersistAt = now;
+              this.persistProgress();
+            }
+            return;
+          }
+        }
+
+        if (dur > 0) {
+          const progress = Math.max(0, Math.min(1, curTime / dur));
+          const subIdx = Math.min(groupCount - 1, Math.floor(progress * groupCount));
+          const displayChunkIdx = groupStartIdx + subIdx;
+          const activeChunk = groupChunks[displayChunkIdx] || firstChunk;
+          const localProgress = Math.max(0, Math.min(1, progress * groupCount - subIdx));
+          const est = estimateWordHighlightRange(activeChunk.text, localProgress);
+          if (est) {
+            this.currentWordText = activeChunk.text.slice(est.start, est.end).trim();
+          }
+          this.update({
+            chunkIndex: displayChunkIdx,
+            wordRange: this.settings?.highlightMode === 'sentence' ? null : est,
+            supportsWordBoundary: false,
+          });
+        }
+      };
+
+      audio.ontimeupdate = updateHighlightTick;
+      this.stopCloudSyncTimer();
+      this.cloudSyncTimerId = window.setInterval(updateHighlightTick, 75);
+
+      audio.onended = () => {
+        if (isStale()) return;
+        handled = true;
+        this.currentCloudAudioOffsetSec = 0;
+        this.stopCloudSyncTimer();
+        this.disposeCloudAudio();
+        if (this.snapshot.status === 'playing') {
+          this.scheduleNextChunkAfterPause();
+        }
+      };
+
+      audio.onerror = () => {
+        if (isStale()) return;
+        this.stopCloudSyncTimer();
+        triggerFallback('unknown', undefined, 'تعذّر تشغيل صوت SILMA.');
+      };
+
+      await audio.play();
+      if (isStale()) {
+        this.stopCloudSyncTimer();
+        this.disposeCloudAudio();
+        return;
+      }
+      this.update({ status: 'playing', errorMessage: null });
+      this.syncMediaNotification(true);
+    } catch (err) {
+      if (isStale()) return;
+      const reason: EngineErrorReason =
+        err instanceof SilmaTtsError ? err.reason : 'unknown';
+      const status = err instanceof SilmaTtsError ? err.status : undefined;
+      const msg = err instanceof Error ? err.message : 'تعذّر تشغيل SILMA TTS.';
+      triggerFallback(reason, status, msg);
+    }
   }
 
   private prefetchNextCloudGroup(afterChunkIndex: number): void {

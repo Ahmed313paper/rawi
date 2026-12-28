@@ -51,6 +51,7 @@ import { triggerTextDownload } from '../lib/export/bookmarksExport';
 import { MirvaLeafMark, RawiLogo } from '../components/RawiLogo';
 import { CloudByokPanel } from '../components/CloudByokPanel';
 import { NeuralPackPanel } from '../components/NeuralPackPanel';
+import { SilmaAdvancedPanel } from '../components/SilmaAdvancedPanel';
 
 interface SettingsScreenProps {
   settings: AppSettings;
@@ -548,16 +549,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           {/* Row 2: Voice & Narrator (Everyday Essentials ONLY — shows active engine only!) */}
           {subPage === 'voice' && (
             <div className="flex flex-col gap-5">
-              {/* Clean 3-option segmented engine selector */}
+              {/* Clean 4-option segmented engine selector */}
               <div
-                className="grid grid-cols-3 gap-1.5 rounded-2xl p-1.5"
+                className="grid grid-cols-2 gap-1.5 rounded-2xl p-1.5 sm:grid-cols-4"
                 style={{ backgroundColor: 'var(--rawi-surface)' }}
               >
                 {(
                   [
-                    { id: 'system', label: 'الجهاز' },
+                    { id: 'silma_tts', label: 'SILMA (مجاني)' },
+                    { id: 'cloud_byok', label: 'سحابي (Gemini)' },
                     { id: 'neural_local', label: 'عصبي محلي' },
-                    { id: 'cloud_byok', label: 'سحابي' },
+                    { id: 'system', label: 'الجهاز (احتياطي)' },
                   ] as Array<{ id: AudioEngineId; label: string }>
                 ).map((opt) => {
                   const active = activeEngine === opt.id;
@@ -566,7 +568,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => void onUpdateSettings({ audioEngine: opt.id })}
-                      className="min-h-[42px] rounded-xl text-xs font-bold transition-colors"
+                      className="min-h-[42px] rounded-xl px-2 text-xs font-bold transition-colors"
                       style={{
                         backgroundColor: active ? 'var(--rawi-primary)' : 'transparent',
                         color: active ? 'var(--rawi-on-primary)' : 'var(--rawi-text-muted)',
@@ -579,6 +581,42 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </div>
 
               {/* Active Engine Controls ONLY */}
+              {activeEngine === 'silma_tts' && (
+                <section
+                  className="flex flex-col gap-4 rounded-3xl p-5"
+                  style={{ backgroundColor: 'var(--rawi-surface)' }}
+                >
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--rawi-text-muted)' }}>
+                    يُرسل النص إلى مساحة Hugging Face العامة · يُفضَّل عدم استخدامه للفصول الخاصة غير المنشورة.
+                  </p>
+
+                  <div dir="ltr">
+                    <div className="mb-1 flex items-center justify-between text-xs font-semibold">
+                      <span className="tabular-nums" translate="no">{formatRate(settings.ttsRate)}</span>
+                      <span style={{ color: 'var(--rawi-text-muted)' }}>السرعة</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={2.0}
+                      step={0.05}
+                      value={settings.ttsRate}
+                      onChange={(e) => void onUpdateSettings({ ttsRate: Number(e.target.value) })}
+                      className="rawi-range"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onSetSubPage('advanced')}
+                    className="flex min-h-[42px] items-center justify-center gap-2 rounded-2xl text-xs font-semibold"
+                    style={{ backgroundColor: 'var(--rawi-surface-2)', color: 'var(--rawi-primary)' }}
+                  >
+                    <SlidersHorizontal size={14} />
+                    <span>إعدادات SILMA، رابط مخصّص، ورمز HF</span>
+                  </button>
+                </section>
+              )}
               {activeEngine === 'system' && (
                 <section
                   className="flex flex-col gap-4 rounded-3xl p-5"
@@ -852,14 +890,22 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
           )}
 
-          {/* Row 3: Advanced Settings (API, 429 fallback, chunk size, text prep, token counter) */}
+          {/* Row 3: Advanced Settings (SILMA + Gemini API, 429 fallback, chunk size, text prep, token counter) */}
           {subPage === 'advanced' && (
-            <CloudByokPanel
-              settings={settings}
-              sampleText={SAMPLE_ARABIC}
-              onUpdateSettings={onUpdateSettings}
-              onNotify={onNotify}
-            />
+            <div className="flex flex-col gap-5">
+              <SilmaAdvancedPanel
+                settings={settings}
+                sampleText={SAMPLE_ARABIC}
+                onUpdateSettings={onUpdateSettings}
+                onNotify={onNotify}
+              />
+              <CloudByokPanel
+                settings={settings}
+                sampleText={SAMPLE_ARABIC}
+                onUpdateSettings={onUpdateSettings}
+                onNotify={onNotify}
+              />
+            </div>
           )}
 
           {/* Offline Neural Voice Pack Manager */}

@@ -8,7 +8,26 @@ export type ReaderFontFamily = 'naskh' | 'amiri' | 'cairo' | 'system';
 export type PauseProfile = 'calm' | 'natural' | 'brisk';
 export type BookmarkColor = 'teal' | 'amber' | 'rose' | 'slate';
 
-export type AudioEngineId = 'system' | 'neural_local' | 'cloud_byok';
+export type AudioEngineId = 'silma_tts' | 'cloud_byok' | 'neural_local' | 'system';
+export type SilmaMode = 'hf_space' | 'custom_url';
+export type SilmaChunkSizeMode = 'short' | 'balanced' | 'long';
+
+export interface SilmaTtsConfig {
+  mode: SilmaMode;
+  baseUrl: string;
+  apiName: string;
+  chunkSizeMode: SilmaChunkSizeMode;
+  /** Strictly OFF by default so unexpected Gemini API quota is never consumed without consent */
+  allowCloudFallback: boolean;
+}
+
+export const DEFAULT_SILMA_CONFIG: SilmaTtsConfig = {
+  mode: 'hf_space',
+  baseUrl: 'https://silma-ai-silma-tts-v1-demo.hf.space',
+  apiName: '/do_inference',
+  chunkSizeMode: 'balanced',
+  allowCloudFallback: false,
+};
 export type CloudProviderPreset = 'gemini' | 'openai' | 'elevenlabs' | 'custom';
 export type CloudDiacriticsMode = 'keep' | 'strip';
 export type CloudChunkSizeMode = 'short' | 'balanced' | 'economy';
@@ -187,6 +206,8 @@ export interface AppSettings {
   /** v2.1.0 reading highlight & calibration */
   highlightMode: HighlightMode;
   syncOffsetSec: number;
+  /** v2.2.0 SILMA TTS v1 free primary engine */
+  silmaConfig: SilmaTtsConfig;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -204,7 +225,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   stripTatweelForTts: true,
   stripDiacriticsForTts: false,
   autoScrollReader: true,
-  audioEngine: 'system',
+  audioEngine: 'silma_tts',
   enableEngineFallback: true,
   cloudConfig: { ...DEFAULT_CLOUD_CONFIG },
   activeNeuralPackId: '',
@@ -212,6 +233,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   neuralStripDiacritics: false,
   highlightMode: 'word',
   syncOffsetSec: 0,
+  silmaConfig: { ...DEFAULT_SILMA_CONFIG },
 };
 
 export interface SpeechChunk {

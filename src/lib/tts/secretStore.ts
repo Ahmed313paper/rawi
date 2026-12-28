@@ -55,3 +55,39 @@ export function maskApiKey(key: string): string {
   if (clean.length <= 8) return '••••••••';
   return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
 }
+
+// Isolated optional Hugging Face token for SILMA TTS v1 (excluded from JSON backups)
+const HF_TOKEN_STORAGE = 'rawi_secret_hf_token_v1';
+
+export function getHfToken(): string {
+  if (typeof window === 'undefined' || !window.localStorage) return '';
+  try {
+    return (window.localStorage.getItem(HF_TOKEN_STORAGE) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setHfToken(token: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  const clean = token.replace(/[\r\n]/g, '').trim();
+  try {
+    if (!clean) window.localStorage.removeItem(HF_TOKEN_STORAGE);
+    else window.localStorage.setItem(HF_TOKEN_STORAGE, clean);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearHfToken(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(HF_TOKEN_STORAGE);
+  } catch {
+    // ignore
+  }
+}
+
+export function hasHfToken(): boolean {
+  return getHfToken().length > 0;
+}

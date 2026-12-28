@@ -46,6 +46,7 @@ export interface AudioEngineProvider {
 }
 
 export interface EngineReadiness {
+  silma_tts: boolean;
   system: boolean;
   neural_local: boolean;
   cloud_byok: boolean;
@@ -75,6 +76,14 @@ export function resolveFallbackOrder(
   preferred: AudioEngineId,
   readiness: EngineReadiness,
 ): AudioEngineId[] {
+  if (preferred === 'silma_tts') {
+    const order: AudioEngineId[] = [];
+    if (readiness.silma_tts) order.push('silma_tts');
+    if (readiness.neural_local) order.push('neural_local');
+    if (readiness.cloud_byok) order.push('cloud_byok');
+    order.push('system');
+    return order;
+  }
   if (preferred === 'cloud_byok') {
     const order: AudioEngineId[] = [];
     if (readiness.cloud_byok) order.push('cloud_byok');
@@ -98,7 +107,26 @@ export function getFallbackToastMessage(
   status?: number,
 ): string {
   const targetLabel =
-    toEngine === 'neural_local' ? 'الصوت العصبي المحلّي' : 'صوت الجهاز';
+    toEngine === 'neural_local'
+      ? 'الصوت العصبي المحلّي'
+      : toEngine === 'cloud_byok'
+      ? 'Gemini TTS'
+      : 'صوت الجهاز';
+  if (fromEngine === 'silma_tts') {
+    if (reason === 'timeout') {
+      return `تعذّر SILMA (انتظار/مهلة الخادم) · تحويل مؤقت إلى ${targetLabel}.`;
+    }
+    if (reason === 'quota' || status === 429) {
+      return `تعذّر SILMA (حد الاستخدام) · تحويل مؤقت إلى ${targetLabel}.`;
+    }
+    if (reason === 'network') {
+      return `لا يوجد اتصال · تحويل مؤقت إلى ${targetLabel}.`;
+    }
+    if (status) {
+      return `تعذّر SILMA (HTTP ${status}) · تحويل مؤقت إلى ${targetLabel}.`;
+    }
+    return `تعذّر SILMA · تحويل مؤقت إلى ${targetLabel}.`;
+  }
   if (fromEngine === 'cloud_byok') {
     if (reason === 'unauthorized') {
       const code = status ? `HTTP ${status}` : '401';
@@ -257,6 +285,8 @@ export function estimateWordHighlightRange(
 
 export function getEngineLabelAr(engineId: AudioEngineId): string {
   switch (engineId) {
+    case 'silma_tts':
+      return 'SILMA TTS (مجاني)';
     case 'neural_local':
       return 'صوت عصبي محلي';
     case 'cloud_byok':

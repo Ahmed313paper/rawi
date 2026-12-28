@@ -15,6 +15,7 @@ import {
   STYLE_PRESETS,
 } from './cloudTextPrep';
 import { getModelRatesPerMillion } from './usageTracker';
+import { computeSilmaTimeoutMs, parseGradioSseResponse } from './silmaTtsClient';
 
 describe('Unified 3-engine audio architecture', () => {
   it('normalizes breath markers according to pause profile', () => {
@@ -26,7 +27,17 @@ describe('Unified 3-engine audio architecture', () => {
 
   it('resolves fallback chain honestly based on readiness', () => {
     expect(
+      resolveFallbackOrder('silma_tts', {
+        silma_tts: false,
+        system: true,
+        neural_local: false,
+        cloud_byok: false,
+      }),
+    ).toEqual(['system']);
+
+    expect(
       resolveFallbackOrder('cloud_byok', {
+        silma_tts: false,
         system: true,
         neural_local: true,
         cloud_byok: false,
@@ -35,6 +46,7 @@ describe('Unified 3-engine audio architecture', () => {
 
     expect(
       resolveFallbackOrder('cloud_byok', {
+        silma_tts: false,
         system: true,
         neural_local: false,
         cloud_byok: true,
@@ -43,6 +55,7 @@ describe('Unified 3-engine audio architecture', () => {
 
     expect(
       resolveFallbackOrder('neural_local', {
+        silma_tts: false,
         system: true,
         neural_local: false,
         cloud_byok: true,
@@ -52,6 +65,16 @@ describe('Unified 3-engine audio architecture', () => {
     expect(
       getFallbackToastMessage('cloud_byok', 'system', 'unauthorized'),
     ).toContain('401');
+
+    expect(
+      getFallbackToastMessage('silma_tts', 'system', 'timeout'),
+    ).toContain('انتظار/مهلة الخادم');
+
+    expect(computeSilmaTimeoutMs(120)).toBe(68000);
+    const sse = parseGradioSseResponse(
+      'event: heartbeat\ndata: null\n\nevent: complete\ndata: [{"url":"https://example.com/a.wav"}]\n',
+    );
+    expect(sse.status).toBe('complete');
   });
 
   it('estimates word-boundary highlight ranges within text bounds', () => {

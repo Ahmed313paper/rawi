@@ -675,13 +675,14 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
         title="اختيار الصوت"
       >
         <div className="flex flex-col gap-4">
-          {/* 3-tab Engine Switcher at top of sheet */}
+          {/* 4-tab Engine Switcher at top of sheet */}
           <div
-            className="grid grid-cols-3 gap-1.5 rounded-2xl p-1.5"
+            className="grid grid-cols-2 gap-1.5 rounded-2xl p-1.5 sm:grid-cols-4"
             style={{ backgroundColor: 'var(--rawi-surface-2)' }}
           >
             {(
               [
+                { id: 'silma_tts', label: 'SILMA' },
                 { id: 'cloud_byok', label: 'سحابي' },
                 { id: 'neural_local', label: 'عصبي محلي' },
                 { id: 'system', label: 'الجهاز' },
@@ -706,7 +707,27 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
           </div>
 
           {/* Cloud Gemini Voices ONLY when cloud_byok active */}
-          {settings.audioEngine === 'cloud_byok' ? (
+          {settings.audioEngine === 'silma_tts' ? (
+            <div className="flex flex-col gap-3">
+              <p
+                className="rounded-2xl px-4 py-3 text-xs leading-relaxed"
+                style={{
+                  backgroundColor: 'var(--rawi-surface-2)',
+                  color: 'var(--rawi-text-muted)',
+                }}
+              >
+                يستخدم SILMA TTS v1 الصوت العربي المرجعي الافتراضي للمساحة العامة. يمكنك تعديل الرابط أو حجم المقطع من الإعدادات ← إعدادات متقدّمة.
+              </p>
+              <button
+                type="button"
+                onClick={() => setVoiceSheet(false)}
+                className="min-h-[42px] rounded-2xl text-xs font-bold"
+                style={{ backgroundColor: 'var(--rawi-primary)', color: 'var(--rawi-on-primary)' }}
+              >
+                حسناً
+              </button>
+            </div>
+          ) : settings.audioEngine === 'cloud_byok' ? (
             <div className="flex flex-col gap-3">
               {/* Quick Model Toggle (Flash / Flash-Lite) */}
               <div className="grid grid-cols-2 gap-2">
