@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Gauge,
+  Loader2,
   Mic,
   Moon,
   Pause,
@@ -110,7 +111,8 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
 
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
-  const isPlaying = snapshot.status === 'playing' || snapshot.status === 'loading';
+  const isLoading = snapshot.status === 'loading';
+  const isPlaying = snapshot.status === 'playing' || isLoading;
   const isAudioMode = book?.kind === 'audio';
   const currentChapter = chapters[snapshot.chapterIndex] || chapters[0] || null;
 
@@ -270,6 +272,21 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
             >
               <X size={14} />
             </button>
+          </div>
+        )}
+
+        {/* Loading / Generating chip (never a frozen plain || icon!) */}
+        {isLoading && (
+          <div
+            role="status"
+            className="mb-2 flex shrink-0 items-center justify-center gap-2 rounded-2xl px-3.5 py-2 text-xs font-semibold"
+            style={{
+              backgroundColor: 'var(--rawi-accent-tint)',
+              color: 'var(--rawi-primary)',
+            }}
+          >
+            <Loader2 size={14} className="animate-spin" />
+            <span>جارٍ توليد الصوت…</span>
           </div>
         )}
 
@@ -485,14 +502,18 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
             <button
               type="button"
               onClick={onTogglePlay}
-              aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
+              aria-label={
+                isLoading ? 'جارٍ توليد الصوت — اضغط للإلغاء' : isPlaying ? 'إيقاف مؤقت' : 'تشغيل'
+              }
               className="flex h-16 w-16 items-center justify-center rounded-full shadow-md transition-transform active:scale-95"
               style={{
                 backgroundColor: 'var(--rawi-primary)',
                 color: 'var(--rawi-on-primary)',
               }}
             >
-              {isPlaying ? (
+              {isLoading ? (
+                <Loader2 size={26} className="animate-spin" />
+              ) : isPlaying ? (
                 <Pause size={26} />
               ) : (
                 <Play size={26} className="translate-x-[1px]" />
@@ -716,7 +737,7 @@ export const ListeningScreen: React.FC<ListeningScreenProps> = ({
                   color: 'var(--rawi-text-muted)',
                 }}
               >
-                يستخدم SILMA TTS v1 الصوت العربي المرجعي الافتراضي للمساحة العامة. يمكنك تعديل الرابط أو حجم المقطع من الإعدادات ← إعدادات متقدّمة.
+                يستخدم SILMA TTS v1 الصوت العربي المرجعي كصوت عربي افتراضي موحّد للمساحة العامة. يمكنك تعديل الرابط أو حجم المقطع من الإعدادات ← إعدادات متقدّمة.
               </p>
               <button
                 type="button"

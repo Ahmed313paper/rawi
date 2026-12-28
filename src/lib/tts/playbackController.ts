@@ -33,6 +33,7 @@ import {
 import { CloudTtsError, setLastCloudError, synthesizeCloudAudio } from './cloudTtsClient';
 import {
   getSilmaChunkWordTarget,
+  setLastSilmaError,
   SilmaTtsError,
   synthesizeSilmaAudio,
 } from './silmaTtsClient';
@@ -48,6 +49,10 @@ import {
 } from './ttsAdapter';
 
 type SnapshotListener = (snap: PlaybackSnapshot) => void;
+
+function detailFromEnded(dur: number, mime: string): string {
+  return `توقف تشغيل المقطع مبكراً (المدة ${dur.toFixed(1)}s · ${mime || 'audio'}). تحقّق من آخر خطأ في الإعدادات المتقدّمة.`;
+}
 
 const INITIAL_SNAPSHOT: PlaybackSnapshot = {
   status: 'idle',
@@ -167,6 +172,7 @@ export class PlaybackController {
    */
   private stopAllEngines(): void {
     this.clearTimers();
+    this.stopCloudSyncTimer();
     this.disposeCloudAudio();
     this.adapter.stop();
   }
@@ -849,18 +855,30 @@ export class PlaybackController {
       audio.onended = () => {
         if (isStale()) return;
         handled = true;
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        const endedEarly = dur > 1.5 && audio.currentTime < 0.4;
+        if (endedEarly) {
+          const detail = `SILMA: توقف مبكر غير متوقع (${audio.currentTime.toFixed(2)}s / ${dur.toFixed(2)}s, ${synthResult.blob.type || 'audio'})`;
+          setLastSilmaError(detail);
+          this.emitFallbackNotice(`تعذّر تشغيل مقطع SILMA (${audio.currentTime.toFixed(1)}s)`);
+        }
         this.currentCloudAudioOffsetSec = 0;
         this.stopCloudSyncTimer();
         this.disposeCloudAudio();
-        if (this.snapshot.status === 'playing') {
+        if (this.snapshot.status === 'playing' && !endedEarly) {
           this.scheduleNextChunkAfterPause();
+        } else if (endedEarly) {
+          this.update({ status: 'paused', errorMessage: detailFromEnded(dur, synthResult.blob.type) });
         }
       };
 
       audio.onerror = () => {
         if (isStale()) return;
+        const code = audio.error?.code ?? 'unknown';
+        const diag = `SILMA audio error code=${code} mime=${synthResult.blob.type || 'unknown'} size=${synthResult.blob.size}`;
+        setLastSilmaError(diag);
         this.stopCloudSyncTimer();
-        triggerFallback('unknown', undefined, 'تعذّر تشغيل صوت SILMA.');
+        triggerFallback('unknown', undefined, `تعذّر تشغيل مقطع الصوت (SILMA · رمز ${code}).`);
       };
 
       await audio.play();
@@ -877,6 +895,7 @@ export class PlaybackController {
         err instanceof SilmaTtsError ? err.reason : 'unknown';
       const status = err instanceof SilmaTtsError ? err.status : undefined;
       const msg = err instanceof Error ? err.message : 'تعذّر تشغيل SILMA TTS.';
+      setLastSilmaError(`SILMA: ${msg}`);
       triggerFallback(reason, status, msg);
     }
   }
@@ -1174,18 +1193,30 @@ export class PlaybackController {
       audio.onended = () => {
         if (isStale()) return;
         handled = true;
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        const endedEarly = dur > 1.5 && audio.currentTime < 0.4;
+        if (endedEarly) {
+          const detail = `Cloud: توقف مبكر غير متوقع (${audio.currentTime.toFixed(2)}s / ${dur.toFixed(2)}s, ${synthResult.blob.type || 'audio'})`;
+          setLastCloudError(detail);
+          this.emitFallbackNotice(`تعذّر تشغيل مقطع الصوت (${audio.currentTime.toFixed(1)}s)`);
+        }
         this.currentCloudAudioOffsetSec = 0;
         this.stopCloudSyncTimer();
         this.disposeCloudAudio();
-        if (this.snapshot.status === 'playing') {
+        if (this.snapshot.status === 'playing' && !endedEarly) {
           this.scheduleNextChunkAfterPause();
+        } else if (endedEarly) {
+          this.update({ status: 'paused', errorMessage: detailFromEnded(dur, synthResult.blob.type) });
         }
       };
 
       audio.onerror = () => {
         if (isStale()) return;
+        const code = audio.error?.code ?? 'unknown';
+        const diag = `Cloud audio error code=${code} mime=${synthResult.blob.type || 'unknown'} size=${synthResult.blob.size}`;
+        setLastCloudError(diag);
         this.stopCloudSyncTimer();
-        triggerSystemFallback('unknown', undefined, 'تعذّر تشغيل المقطع الصوتي السحابي.');
+        triggerSystemFallback('unknown', undefined, `تعذّر تشغيل مقطع الصوت (رمز ${code}).`);
       };
 
       await audio.play();
@@ -1196,9 +1227,11 @@ export class PlaybackController {
       }
       this.update({ status: 'playing', errorMessage: null });
       this.syncMediaNotification(true);
-    } catch {
+    } catch (err) {
       if (isStale()) return;
-      triggerSystemFallback('unknown', undefined, 'تعذّر تشغيل المقطع الصوتي السحابي.');
+      const msg = err instanceof Error ? err.message : 'تعذّر تشغيل المقطع الصوتي السحابي.';
+      setLastCloudError(`Cloud play(): ${msg}`);
+      triggerSystemFallback('unknown', undefined, msg);
     }
   }
 
@@ -1528,18 +1561,24 @@ export class PlaybackController {
   }
 
   private disposeCloudAudio(): void {
+    this.stopCloudSyncTimer();
     if (this.cloudAbortController) {
       this.cloudAbortController.abort();
       this.cloudAbortController = null;
     }
     if (this.cloudAudioEl) {
-      // Remove handlers BEFORE clearing src so abort/pause never fires spurious onerror fallback
+      // Remove ALL handlers BEFORE pausing/clearing src so WebView never emits stale onended/onerror
       this.cloudAudioEl.ontimeupdate = null;
       this.cloudAudioEl.onended = null;
       this.cloudAudioEl.onerror = null;
-      this.cloudAudioEl.pause();
-      this.cloudAudioEl.removeAttribute('src');
-      this.cloudAudioEl.load();
+      this.cloudAudioEl.onstalled = null;
+      this.cloudAudioEl.onabort = null;
+      try {
+        this.cloudAudioEl.pause();
+        this.cloudAudioEl.removeAttribute('src');
+      } catch {
+        // ignore
+      }
       this.cloudAudioEl = null;
     }
     if (this.cloudAudioObjectUrl) {

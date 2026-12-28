@@ -7,6 +7,7 @@ import {
   Copy,
   Headphones,
   List,
+  Loader2,
   Pause,
   Play,
   X,
@@ -513,7 +514,12 @@ export const ReaderScreen: React.FC<ReaderScreenProps> = ({
           color: 'var(--rawi-on-primary)',
         }}
       >
-        {isPlayingThisBook ? (
+        {snapshot.status === 'loading' ? (
+          <>
+            <Loader2 size={16} className="animate-spin" />
+            <span>جارٍ توليد الصوت…</span>
+          </>
+        ) : isPlayingThisBook ? (
           <>
             <Pause size={16} />
             <span>إيقاف مؤقت</span>

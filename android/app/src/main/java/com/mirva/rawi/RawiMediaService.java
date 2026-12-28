@@ -162,26 +162,11 @@ public class RawiMediaService extends Service {
     }
 
     private void handleAudioFocusAndWakeLock(boolean active) {
+        // NOTE: Do NOT call AudioManager.requestAudioFocus() here.
+        // WebView Chromium already acquires AudioFocus for HTML5 <audio> playback inside this
+        // same process. Requesting a second competing AudioFocusRequest right after audio.play()
+        // fires AUDIOFOCUS_LOSS back into focusListener -> onAction("pause"), clipping audio after ~0.3s.
         if (active) {
-            if (audioManager != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build();
-                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                        .setAudioAttributes(attrs)
-                        .setOnAudioFocusChangeListener(focusListener)
-                        .build();
-                    audioManager.requestAudioFocus(focusRequest);
-                } else {
-                    audioManager.requestAudioFocus(
-                        focusListener,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN
-                    );
-                }
-            }
             if (wakeLock != null && !wakeLock.isHeld()) {
                 wakeLock.acquire(60 * 60 * 1000L);
             }
